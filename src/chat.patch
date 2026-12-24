@@ -290,6 +290,80 @@ index 2f608acc..b6b71133 100644
    {
      id: "start-from-origin",
      title: msg("Start from remote"),
+diff --git a/apps/web/src/components/sidebar/DesktopUpdateStatusIcon.tsx b/apps/web/src/components/sidebar/DesktopUpdateStatusIcon.tsx
+index 86099e14..6d535f6a 100644
+--- a/apps/web/src/components/sidebar/DesktopUpdateStatusIcon.tsx
++++ b/apps/web/src/components/sidebar/DesktopUpdateStatusIcon.tsx
+@@ -1,5 +1,11 @@
+-import { RefreshIcon } from "~/components/ui/refresh-icon";
+-import { CheckIcon, CircleArrowUpIcon, DownloadIcon, RotateCwIcon } from "~/classicIcons";
++import {
++  CheckIcon,
++  CircleArrowUpIcon,
++  DownloadIcon,
++  RefreshCwIcon,
++  RotateCwIcon,
++} from "lucide-react";
++import { observeVisibleAnimation } from "~/lib/visibleAnimation";
+ import type { AnimationEventHandler } from "react";
+ 
+ const DOWNLOAD_PROGRESS_RADIUS = 14;
+@@ -42,8 +48,8 @@ export function shouldContinueDesktopUpdateCheckAnimation({
+ 
+ function DesktopUpdateAvailableIcon() {
+   return (
+-    <span className="relative grid size-4 place-items-center">
+-      <DownloadIcon className="size-4" />
++    <span className="relative grid size-4.5 place-items-center">
++      <DownloadIcon className="size-4.5" strokeWidth={2.5} />
+       <span
+         aria-hidden="true"
+         className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-current ring-2 ring-sidebar-control-surface"
+@@ -84,18 +90,21 @@ function DesktopUpdateDownloadingIcon({ percent }: { readonly percent: number |
+           className="transition-[stroke-dashoffset] duration-300 ease-out motion-reduce:transition-none"
+         />
+       </svg>
+-      <DownloadIcon className="size-4" />
++      <DownloadIcon className="size-4.5" strokeWidth={2.5} />
+     </span>
+   );
+ }
+ 
+ function DesktopUpdateDownloadedIcon() {
+   return (
+-    <span className="relative grid size-4 place-items-center">
++    <span className="relative grid size-4.5 place-items-center">
+       {/* Start the arc (lucide's first path) 15 units in, past the stretch that runs under the
+           badge, so it ends in its own round cap about 2px from the badge. Covering it with a
+           ring instead left its tip peeking out and painted the ring over the button surface. */}
+-      <RotateCwIcon className="size-4 [&>path:first-child]:[stroke-dasharray:100] [&>path:first-child]:[stroke-dashoffset:-15]" />
++      <RotateCwIcon
++        strokeWidth={2.5}
++        className="size-4.5 [&>path:first-child]:[stroke-dasharray:100] [&>path:first-child]:[stroke-dashoffset:-15]"
++      />
+       <span className="absolute -right-1 -bottom-1 grid size-2.5 place-items-center rounded-full bg-foreground text-background">
+         <CheckIcon className="size-2" strokeWidth={3} />
+       </span>
+@@ -119,12 +128,15 @@ export function DesktopUpdateStatusIcon({
+     return <DesktopUpdateDownloadingIcon percent={downloadPercent ?? null} />;
+   }
+   if (status === "downloaded") return <DesktopUpdateDownloadedIcon />;
+-  if (status === "everything") return <CircleArrowUpIcon className="size-4" />;
++  if (status === "everything") return <CircleArrowUpIcon className="size-4.5" strokeWidth={2.5} />;
+ 
++  const spinning = status === "checking" && isCheckAnimating === true;
+   return (
+-    <RefreshIcon
+-      className="size-4"
+-      refreshing={status === "checking" && isCheckAnimating === true}
++    <RefreshCwIcon
++      aria-hidden
++      ref={spinning ? observeVisibleAnimation : undefined}
++      className={spinning ? "size-4.5 motion-safe:visible-animate-spin" : "size-4.5"}
++      strokeWidth={2.5}
+       onAnimationIteration={onCheckAnimationIteration}
+     />
+   );
 diff --git a/apps/web/src/components/sidebar/SidebarThreadRow.tsx b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
 index fbbb9c99..2c066b02 100644
 --- a/apps/web/src/components/sidebar/SidebarThreadRow.tsx
@@ -491,10 +565,33 @@ index fbbb9c99..2c066b02 100644
                {renderLine("top", topTokens.slice(leadingTopTokens))}
              </div>
 diff --git a/apps/web/src/components/sidebar/SidebarUpdatePill.tsx b/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
-index bd033ce9..487ba0c3 100644
+index bd033ce9..803618f3 100644
 --- a/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
 +++ b/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
-@@ -364,7 +364,7 @@ function SidebarUpdateControl() {
+@@ -345,6 +345,12 @@ function SidebarUpdateControl() {
+     isDownloading,
+     showCheckIcon,
+   });
++  const canRetryUpdateCheck =
++    isElectron &&
++    state?.enabled === true &&
++    (state.status === "error" || providerCheckFailed) &&
++    getDesktopUpdateDisabledReason(state, updatesDenial, messages) === null;
++
+   const idleTooltip =
+     !showUpdateDetails && !showCheckIcon
+       ? getDesktopUpdateIdleTooltip(state, updatesDenial, messages)
+@@ -357,14 +363,16 @@ function SidebarUpdateControl() {
+         : gt`Update available`
+       : showCheckIcon
+         ? gt`Checking for updates…`
+-        : (idleTooltip?.title ?? gt`Check for updates`);
++        : canRetryUpdateCheck
++          ? gt`Retry update check`
++          : (idleTooltip?.title ?? gt`Check for updates`);
+   const disabled = showCheckIcon
+     ? true
+     : runsEverything
        ? false
        : showUpdateDetails
          ? isDesktopUpdateButtonDisabled(state)
@@ -503,7 +600,7 @@ index bd033ce9..487ba0c3 100644
    const isInteractionDisabled = disabled || isActionPending || isRunningEverything;
    const showReleaseNotesPopover =
      !isRunningEverything && shouldUseSidebarUpdateReleaseNotesPopover(showUpdateDetails, state);
-@@ -420,7 +420,16 @@ function SidebarUpdateControl() {
+@@ -420,7 +428,16 @@ function SidebarUpdateControl() {
      const appCheck = bridge
        .checkForUpdate()
        .then((result) => {
@@ -521,49 +618,29 @@ index bd033ce9..487ba0c3 100644
          toastManager.add(
            stackedThreadToast({
              type: "error",
-@@ -518,7 +527,15 @@ function SidebarUpdateControl() {
+@@ -510,15 +527,9 @@ function SidebarUpdateControl() {
+     />
+   );
  
+-  const canRetryUpdateCheck =
+-    isElectron &&
+-    state?.enabled === true &&
+-    (state.status === "error" || providerCheckFailed) &&
+-    getDesktopUpdateDisabledReason(state, updatesDenial, messages) === null;
+-
    let control: ReactNode = null;
    // A run reports itself in the notice row above.
 -  if (run === null && (canRetryUpdateCheck || showUpdateDetails || showCheckIcon)) {
 +  if (run === null && ((isElectron && state !== null) || showUpdateDetails || showCheckIcon)) {
-+    const label = {
-+      idle: canRetryUpdateCheck ? gt`Retry` : gt`Updates`,
-+      checking: gt`Checking`,
-+      available: gt`Update`,
-+      downloading: gt`Updating`,
-+      downloaded: confirmsEverything ? gt`Updates` : gt`Restart`,
-+      everything: gt`Updates`,
-+    }[iconStatus];
      const statusIcon = (
        <DesktopUpdateStatusIcon
          key={showCheckIcon ? checkAnimationKey : iconStatus}
-@@ -537,7 +554,8 @@ function SidebarUpdateControl() {
-         }
-         aria-disabled={isInteractionDisabled || undefined}
-         className={cn(
--          "inline-flex size-8 items-center justify-center rounded-md outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset",
-+          "inline-flex h-8 min-w-8 max-w-full items-center justify-center gap-1.5 rounded-md outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset [&>svg]:shrink-0 [&>span:first-child]:shrink-0",
-+          isDownloading ? "@min-[6rem]/update:pe-1" : "px-2",
-           isInteractionDisabled ? "cursor-not-allowed" : "cursor-pointer",
-           showUpdateIconState
-             ? cn("text-sidebar-foreground", !isInteractionDisabled && "hover:bg-sidebar-row-hover")
-@@ -573,11 +591,17 @@ function SidebarUpdateControl() {
-         }}
-       >
-         {statusIcon}
-+        <span
-+          aria-hidden
-+          className="hidden truncate text-xs font-medium @min-[5.5rem]/update:inline"
-+        >
-+          {label}
-+        </span>
-       </button>
-     );
- 
-     control = (
--      <SidebarMenuItem className="ms-auto shrink-0">
-+      <SidebarMenuItem className="@container/update ms-auto flex min-w-8 max-w-24 flex-1 justify-end">
-         <Popover
-           handle={releaseNotesPopoverHandle}
-           open={releaseNotesOpen && showReleaseNotesPopover}
+@@ -619,7 +630,7 @@ function SidebarUpdateControl() {
+               >
+                 {idleTooltip?.detail ? (
+                   <div className="text-left">
+-                    <div className="font-medium">{idleTooltip.title}</div>
++                    <div className="font-medium">{tooltip}</div>
+                     <div className="text-muted-foreground">{idleTooltip.detail}</div>
+                   </div>
+                 ) : (
