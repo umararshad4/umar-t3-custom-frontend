@@ -1,0 +1,69 @@
+diff --git a/apps/web/src/components/chat/QueuedRunsControl.tsx b/apps/web/src/components/chat/QueuedRunsControl.tsx
+index 9546a32b..6573aaf1 100644
+--- a/apps/web/src/components/chat/QueuedRunsControl.tsx
++++ b/apps/web/src/components/chat/QueuedRunsControl.tsx
+@@ -50,6 +50,7 @@ import { useEnvironment } from "../../state/environments";
+ import { useAtomCommand } from "../../state/use-atom-command";
+ import { isImageAttachment, type ChatImageAttachment, type ChatMessage } from "../../types";
+ import { cn } from "~/lib/utils";
++import { revealSentPrompt } from "./promptEntrance";
+ import { markdownProseDirection } from "~/textDirection";
+ import { trimMessageText } from "@t3tools/shared/model";
+ import { formatShortcutKeyParts, formatShortcutLabel } from "../../keybindings";
+@@ -160,7 +161,7 @@ export function QueuedRunsControl({
+   );
+   const items = [
+     ...queued.map(({ run, text, attachments, context, message }, serverIndex) => ({
+-      key: run.id,
++      key: run.userMessageId,
+       message,
+       runId: run.id,
+       messageId: run.userMessageId,
+@@ -348,6 +349,7 @@ export function QueuedRunsControl({
+           return (
+             <li
+               key={item.key}
++              ref={(node) => revealSentPrompt(node, item.key)}
+               aria-label={gt`Up next, message ${{ position: position + 1 }} of ${{ total: items.length }}, not sent`}
+               aria-posinset={position + 1}
+               aria-setsize={items.length}
+diff --git a/apps/web/src/components/chat/TimelineUserMessageRow.tsx b/apps/web/src/components/chat/TimelineUserMessageRow.tsx
+index d6e23356..ec2933bc 100644
+--- a/apps/web/src/components/chat/TimelineUserMessageRow.tsx
++++ b/apps/web/src/components/chat/TimelineUserMessageRow.tsx
+@@ -69,6 +69,7 @@ import {
+ } from "./SnapShotAttachmentDetails";
+ import { GuestMessageName, guestBubbleClassName } from "./guestMessageStyle";
+ import { MessageCopyButton } from "./MessageCopyButton";
++import { revealSentPrompt } from "./promptEntrance";
+ import { promptLinkFor } from "../promptLinks/copyPromptLink";
+ import { PierreEntryIcon } from "./PierreEntryIcon";
+ import { formatBytes } from "../../lib/formatBytes";
+@@ -1258,6 +1259,7 @@ function UserTimelineRow({
+           !folded && !mediaOnly && !fileCardsOnly && !audioOnly && "p-3",
+           folded && expanded && "w-full",
+         )}
++        ref={(bubble) => revealSentPrompt(bubble, row.message.id)}
+         data-user-message-bubble=""
+       >
+         {/* Outside the fold so a collapsed message still has a heading to navigate to. */}
+diff --git a/apps/web/src/components/chat/useComposerSend.ts b/apps/web/src/components/chat/useComposerSend.ts
+index 21e683b0..0b23d462 100644
+--- a/apps/web/src/components/chat/useComposerSend.ts
++++ b/apps/web/src/components/chat/useComposerSend.ts
+@@ -110,6 +110,7 @@ import { environmentServerConfigsAtom, serverEnvironment } from "../../state/ser
+ import { useAtomCommand } from "../../state/use-atom-command";
+ import { threadEnvironment } from "../../state/threads";
+ import { vcsEnvironment } from "../../state/vcs";
++import { markPromptSent } from "./promptEntrance";
+ import { runMobileComposerTransition } from "./draftHeroTransition";
+ import { useClientSettingsHydrated } from "../../hooks/useSettings";
+ import { useStableCallback } from "../../hooks/useStableCallback";
+@@ -1535,6 +1536,7 @@ export function useComposerSend(input: ComposerSendInput) {
+     // After leaving the thread during an upload, its previews were already released and the
+     // message is never shown, so tracking them would keep them alive past the thread.
+     if (currentRouteThreadKeyRef.current === routeThreadKey) {
++      markPromptSent(messageIdForSend);
+       optimisticBlobPreviews.track(optimisticMessage);
+     } else {
+       optimisticBlobPreviews.release(optimisticMessage);
