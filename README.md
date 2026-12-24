@@ -1,23 +1,25 @@
-# Umar’s custom frontend
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: no-preference)" srcset="assets/fluid-motion.svg#motion">
+    <img src="assets/fluid-motion.svg" width="100%" alt="Fluid Motion by Umar, a custom frontend for T3 Code">
+  </picture>
+</p>
 
-An unofficial desktop frontend for [T3 Code](https://t3.codes), built on [Refurnish](https://github.com/maria-rcks/refurnish). This independent project is not affiliated with or endorsed by T3 Tools, Inc. or the Refurnish maintainers.
+<p align="center">
+  <a href="#install"><b>Install</b></a> &nbsp; · &nbsp;
+  <a href="theme/fluid-motion.json">Theme</a> &nbsp; · &nbsp;
+  <a href="sap/README.md">Sap worktrees</a>
+</p>
 
-The **Fluid Motion** theme adds three sidebar indicators and animates prompts as they leave the composer. A small prompt bubble travels up, expands, and settles into place. Only locally sent prompts animate, including queued prompts. Opening an existing conversation leaves its history still.
+**Know which thread to open next.** A bloom turns while your agent works. A radar sweeps while it waits. A mint check marks a reply you haven't read.
 
-| Indicator | When it appears |
-| --- | --- |
-| Sunset Bloom | A thread is working |
-| Radar | A thread is waiting or connecting |
-| Mint Check | A finished thread has an unread result |
+Press **Enter** and your prompt lifts from the composer, unfolds, and settles into place. It makes that trip just once. Reopen the thread and your history stays still.
 
-The waiting pill uses the selected sidebar row, so a standalone pop-out can still show its usual spinner. The animations respect the system’s reduced motion setting.
+## Install
 
-## Build and install
+Use [T3 Code Nightly](https://t3.codes/download), [Vite+](https://viteplus.dev/guide/), Node 26.14.0, Git, and Bash. Tested on macOS.
 
-Use Git, Bash, [Vite+](https://viteplus.dev/guide/), and a T3 Code desktop build with **View → Use Custom Frontend…**. The pinned workspace specifies Node 26.14.0. This setup was tested on macOS with Nightly.
-
-> [!WARNING]
-> Custom frontends run with your desktop app’s permissions. Review the build script, pinned source, and changes before trusting a build.
+> Custom frontends run with your permissions. Review [the build script](build.sh), [Refurnish](https://github.com/maria-rcks/refurnish/tree/121103fdb09f1065995f0f7fc9e53e7369c20656), and [the changes](src/) first.
 
 ```sh
 git clone https://github.com/umararshad4/umar-t3-custom-frontend.git
@@ -25,28 +27,22 @@ cd umar-t3-custom-frontend
 ./build.sh
 ```
 
-1. In T3 Code, choose **View → Use Custom Frontend…** and select the `dist` folder printed by the build.
-2. In **Settings → Appearance → Create theme**, import [fluid-motion.json](theme/fluid-motion.json), save it, and select **Fluid Motion**. This step supplies the animations and icons.
-3. For the same panel timing, set **Panel animations** to **150 ms**.
+1. In T3 Code, choose **View → Use Custom Frontend…** and select the `dist` folder.
+2. In **Settings → Appearance → Create theme**, import [fluid-motion.json](theme/fluid-motion.json). Save and select **Fluid Motion**.
+3. For a quick glide, set **Panel animations** to **150 ms**. Fluid Motion respects **Reduce Motion**.
 
-To switch back, choose **View → Restore Bundled Frontend** and select your previous theme in **Settings → Appearance**.
+<details>
+<summary><strong>Update, customize, or switch back</strong></summary>
 
-## Optional Sap worktrees
+- **Update** with `git pull --ff-only && ./build.sh`. Reimport the theme if it changed. T3 desktop updates leave the pinned Refurnish version in place.
+- **Tune the motion** in [the CSS](theme/fluid-motion.css). Run `node theme/sync.mjs` and reimport the JSON.
+- **Save disk space** on Apple silicon with [Sap worktrees](sap/README.md). Open **Settings → Worktrees → Set up Sap**.
+- **Switch back** with **View → Restore Bundled Frontend**, then select your previous theme.
 
-On Apple silicon Macs, open **Settings → Worktrees → Set up Sap** to get started. [Install the helper](sap/README.md) on the Mac hosting the project, enable each trusted repository, and approve its create command in T3. Eligible worktrees share unchanged files on APFS. Other users keep the standard worktree flow.
+</details>
 
-## How it works
+---
 
-[build.sh](build.sh) fetches [Refurnish at 121103fd](https://github.com/maria-rcks/refurnish/tree/121103fdb09f1065995f0f7fc9e53e7369c20656) into a temporary directory. It applies [the chat and settings changes](src/chat.patch), copies in [the prompt animation helper](src/promptEntrance.ts), installs dependencies using the upstream lockfile, and builds the web client. The desktop app, server, and conversations stay separate.
+An unofficial frontend by [Umar](https://github.com/umararshad4), built on [Refurnish](https://github.com/maria-rcks/refurnish) for [T3 Code](https://github.com/pingdotgg/t3code). Independent of T3 Tools and the Refurnish maintainers.
 
-The helper tracks a sent message by ID and measures the composer when the new bubble enters the viewport. The [theme CSS](theme/fluid-motion.css) controls the timing, motion, and inline SVG icons.
-
-## Customize and update
-
-- **Theme edits** — Edit `theme/fluid-motion.css`, run `node theme/sync.mjs`, and import the updated JSON. Run `node theme/sync.mjs --check` to verify the two files agree.
-- **Frontend edits** — Edit the files in `src/` and run `./build.sh` again. Keep the selected `dist` folder in place.
-- **Updates** — Run `git pull --ff-only` and rebuild to pick up this repository’s changes. Desktop updates and Refurnish releases do not automatically replace the pinned source. To adopt a newer Refurnish version, change the revision in `build.sh` and verify that the patch still applies and the theme selectors still match.
-
-## Credits
-
-Based on [Refurnish](https://github.com/maria-rcks/refurnish) by maria-rcks and [T3 Code](https://github.com/pingdotgg/t3code) by T3 Tools, Inc. Source code is distributed under the [MIT license](LICENSE). See the upstream [trademark policy](https://github.com/maria-rcks/refurnish/blob/121103fdb09f1065995f0f7fc9e53e7369c20656/TRADEMARK.md) and [third-party notices](https://github.com/maria-rcks/refurnish/blob/121103fdb09f1065995f0f7fc9e53e7369c20656/THIRD-PARTY.md).
+[MIT license](LICENSE) · [Trademarks](https://github.com/maria-rcks/refurnish/blob/121103fdb09f1065995f0f7fc9e53e7369c20656/TRADEMARK.md) · [Third-party notices](https://github.com/maria-rcks/refurnish/blob/121103fdb09f1065995f0f7fc9e53e7369c20656/THIRD-PARTY.md)

@@ -1,0 +1,121 @@
+<svg id="motion" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 276" width="1200" height="276" role="img" aria-labelledby="title desc">
+  <title id="title">Fluid Motion</title>
+  <desc id="desc">Umar's custom frontend for T3 Code. A sunset bloom, a radar sweep, and a mint check follow a ribbon of light.</desc>
+  <defs>
+    <clipPath id="bounds"><rect width="1200" height="276" rx="28"/></clipPath>
+    <linearGradient id="sky" x2="1" y2=".4">
+      <stop stop-color="#100f17"/><stop offset=".56" stop-color="#100e1b"/><stop offset="1" stop-color="#04161b"/>
+    </linearGradient>
+    <linearGradient id="ink" x2="1" y2=".25">
+      <stop stop-color="#ffb1bf"/><stop offset="1" stop-color="#ffd29b"/>
+    </linearGradient>
+    <linearGradient id="silk" gradientUnits="userSpaceOnUse" x1="500" x2="1200">
+      <stop stop-color="#cf3b9c" stop-opacity="0"/><stop offset=".18" stop-color="#ff478f"/>
+      <stop offset=".32" stop-color="#ffbd6d"/><stop offset=".46" stop-color="#e592ec"/>
+      <stop offset=".61" stop-color="#7496ff"/><stop offset=".8" stop-color="#30d4e6"/>
+      <stop offset="1" stop-color="#69ffbd"/>
+    </linearGradient>
+    <radialGradient id="rose">
+      <stop stop-color="#ff7963" stop-opacity=".45"/><stop offset=".4" stop-color="#df255b" stop-opacity=".2"/><stop offset="1" stop-color="#b31559" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sea">
+      <stop stop-color="#4afbd8" stop-opacity=".35"/><stop offset=".5" stop-color="#0cb2a5" stop-opacity=".18"/><stop offset="1" stop-color="#057876" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="p0" x1="0" y1="0" x2=".15" y2="1"><stop stop-color="#ffe682"/><stop offset=".55" stop-color="#ffe682" stop-opacity=".86"/><stop offset="1" stop-color="#ffeed9"/></linearGradient>
+    <linearGradient id="p1" x1="0" y1="0" x2=".15" y2="1"><stop stop-color="#ffac43"/><stop offset=".55" stop-color="#ffac43" stop-opacity=".86"/><stop offset="1" stop-color="#ffeed9"/></linearGradient>
+    <linearGradient id="p2" x1="0" y1="0" x2=".15" y2="1"><stop stop-color="#ff673a"/><stop offset=".55" stop-color="#ff673a" stop-opacity=".86"/><stop offset="1" stop-color="#ffeed9"/></linearGradient>
+    <linearGradient id="p3" x1="0" y1="0" x2=".15" y2="1"><stop stop-color="#ff386e"/><stop offset=".55" stop-color="#ff386e" stop-opacity=".86"/><stop offset="1" stop-color="#ffeed9"/></linearGradient>
+    <linearGradient id="p4" x1="0" y1="0" x2=".15" y2="1"><stop stop-color="#ff67ac"/><stop offset=".55" stop-color="#ff67ac" stop-opacity=".86"/><stop offset="1" stop-color="#ffeed9"/></linearGradient>
+    <linearGradient id="p5" x1="0" y1="0" x2=".15" y2="1"><stop stop-color="#ff946c"/><stop offset=".55" stop-color="#ff946c" stop-opacity=".86"/><stop offset="1" stop-color="#ffeed9"/></linearGradient>
+    <radialGradient id="core"><stop stop-color="#fff9e9"/><stop offset="1" stop-color="#ffefd9" stop-opacity="0"/></radialGradient>
+    <linearGradient id="gID" x1=".2" y1="0" x2=".8" y2="1"><stop stop-color="#b4ffe0"/><stop offset=".55" stop-color="#65edbc"/><stop offset="1" stop-color="#28c598"/></linearGradient>
+    <linearGradient id="sector" x1="0" x2="1" y1="0" y2="0">
+      <stop stop-color="#34f5d6" stop-opacity="0"/><stop offset="1" stop-color="#34f5d6" stop-opacity=".8"/>
+    </linearGradient>
+    <style>
+      @media (prefers-reduced-motion: no-preference) {
+        #motion:target .bloom { transform-origin: 50px 50px; animation: sway 4.2s ease-in-out infinite; }
+        #motion:target .sweep { transform-origin: 24px 24px; animation: scan 3.4s linear infinite; }
+      }
+      @keyframes sway { 0%, 100% { transform: rotate(-14deg) scale(.94) } 50% { transform: rotate(25deg) scale(1) } }
+      @keyframes scan { to { transform: rotate(1turn) } }
+    </style>
+  </defs>
+  <g clip-path="url(#bounds)">
+    <rect width="1200" height="276" fill="url(#sky)"/>
+    <ellipse cx="710" cy="118" rx="307" ry="258" fill="url(#rose)"/>
+    <ellipse cx="1058" cy="110" rx="338" ry="274" fill="url(#sea)"/>
+    <g fill="none" stroke="url(#silk)" stroke-width="1.15" stroke-opacity=".57">
+    <path d="M330 376 C530 404 536 9 714 103 S909 317 1056 119 S1184 -40 1300 32"/>
+    <path d="M330 373 C530 399 536 16 714 104 S909 312 1056 118 S1184 -30 1300 39"/>
+    <path d="M330 369 C530 394 536 24 714 105 S909 307 1056 118 S1184 -21 1300 45"/>
+    <path d="M330 366 C530 388 536 31 714 105 S909 302 1056 117 S1184 -11 1300 52"/>
+    <path d="M330 363 C530 383 536 38 714 106 S909 297 1056 117 S1184 -1 1300 58"/>
+    <path d="M330 359 C530 378 536 45 714 107 S909 292 1056 116 S1184 8 1300 65"/>
+    <path d="M330 356 C530 373 536 53 714 108 S909 287 1056 116 S1184 18 1300 71"/>
+    <path d="M330 353 C530 368 536 60 714 108 S909 282 1056 115 S1184 28 1300 78"/>
+    <path d="M330 350 C530 363 536 67 714 109 S909 277 1056 115 S1184 38 1300 84"/>
+    <path d="M330 346 C530 357 536 74 714 110 S909 272 1056 114 S1184 47 1300 91"/>
+    <path d="M330 343 C530 352 536 82 714 111 S909 267 1056 113 S1184 57 1300 97"/>
+    <path d="M330 340 C530 347 536 89 714 111 S909 262 1056 113 S1184 67 1300 104"/>
+    <path d="M330 336 C530 342 536 96 714 112 S909 257 1056 112 S1184 76 1300 110"/>
+    <path d="M330 333 C530 337 536 103 714 113 S909 252 1056 112 S1184 86 1300 117"/>
+    <path d="M330 330 C530 331 536 111 714 114 S909 247 1056 111 S1184 96 1300 123"/>
+    <path d="M330 326 C530 326 536 118 714 114 S909 242 1056 111 S1184 105 1300 130"/>
+    <path d="M330 323 C530 321 536 125 714 115 S909 237 1056 110 S1184 115 1300 137"/>
+    <path d="M330 320 C530 316 536 132 714 116 S909 232 1056 109 S1184 125 1300 143"/>
+    <path d="M330 316 C530 311 536 140 714 117 S909 227 1056 109 S1184 134 1300 150"/>
+    <path d="M330 313 C530 305 536 147 714 117 S909 222 1056 108 S1184 144 1300 156"/>
+    <path d="M330 310 C530 300 536 154 714 118 S909 217 1056 108 S1184 154 1300 163"/>
+    <path d="M330 306 C530 295 536 161 714 119 S909 212 1056 107 S1184 163 1300 169"/>
+    <path d="M330 303 C530 290 536 169 714 120 S909 207 1056 107 S1184 173 1300 176"/>
+    <path d="M330 300 C530 285 536 176 714 120 S909 202 1056 106 S1184 183 1300 182"/>
+    <path d="M330 297 C530 280 536 183 714 121 S909 197 1056 106 S1184 193 1300 189"/>
+    <path d="M330 293 C530 274 536 190 714 122 S909 192 1056 105 S1184 202 1300 195"/>
+    <path d="M330 290 C530 269 536 198 714 123 S909 187 1056 104 S1184 212 1300 202"/>
+    <path d="M330 287 C530 264 536 205 714 123 S909 182 1056 104 S1184 222 1300 208"/>
+    <path d="M330 283 C530 259 536 212 714 124 S909 177 1056 103 S1184 231 1300 215"/>
+    <path d="M330 280 C530 254 536 219 714 125 S909 172 1056 103 S1184 241 1300 221"/>
+    <path d="M330 277 C530 248 536 227 714 126 S909 167 1056 102 S1184 251 1300 228"/>
+    <path d="M330 273 C530 243 536 234 714 126 S909 162 1056 102 S1184 260 1300 234"/>
+    <path d="M330 270 C530 238 536 241 714 127 S909 157 1056 101 S1184 270 1300 241"/>
+    </g>
+    <g fill="none" stroke="url(#silk)" stroke-width="1.7">
+      <path d="M330 323 C530 321 536 125 714 115 S909 237 1056 110 S1184 115 1300 136"/>
+    </g>
+    <g transform="translate(714 115)">
+      <circle r="63" fill="url(#rose)"/>
+      <circle r="44" fill="#24151e" stroke="#ffb999" stroke-opacity=".42"/>
+      <g transform="translate(-32 -32) scale(.64)"><g class="bloom"><path d="M50 59C41 57 33 37 33 20C33 -6 67 -6 67 20C67 37 59 57 50 59Z" fill="url(#p0)" transform="rotate(0 50 50)" style="mix-blend-mode:screen"/>
+        <path d="M50 59C41 57 33 37 33 20C33 -6 67 -6 67 20C67 37 59 57 50 59Z" fill="url(#p1)" transform="rotate(60 50 50)" style="mix-blend-mode:screen"/>
+        <path d="M50 59C41 57 33 37 33 20C33 -6 67 -6 67 20C67 37 59 57 50 59Z" fill="url(#p2)" transform="rotate(120 50 50)" style="mix-blend-mode:screen"/>
+        <path d="M50 59C41 57 33 37 33 20C33 -6 67 -6 67 20C67 37 59 57 50 59Z" fill="url(#p3)" transform="rotate(180 50 50)" style="mix-blend-mode:screen"/>
+        <path d="M50 59C41 57 33 37 33 20C33 -6 67 -6 67 20C67 37 59 57 50 59Z" fill="url(#p4)" transform="rotate(240 50 50)" style="mix-blend-mode:screen"/>
+        <path d="M50 59C41 57 33 37 33 20C33 -6 67 -6 67 20C67 37 59 57 50 59Z" fill="url(#p5)" transform="rotate(300 50 50)" style="mix-blend-mode:screen"/>
+        <circle cx="50" cy="50" r="24" fill="url(#core)"/></g></g>
+    </g>
+    <g transform="translate(899 155)">
+      <circle r="62" fill="url(#sea)"/>
+      <circle r="44" fill="#0e1b25" stroke="#94f5ff" stroke-opacity=".5"/>
+      <g transform="translate(-32 -32) scale(1.33333)">
+        <circle cx="24" cy="24" r="20.6" stroke="#5ce9d5" stroke-opacity=".72" fill="#083b39" stroke-width="2.6"/>
+        <circle cx="24" cy="24" r="11.7" fill="none" stroke="#42ceb8" stroke-opacity=".48" stroke-width="2.1"/>
+        <circle cx="24" cy="24" r="4.4" fill="#acfff1"/>
+        <g class="sweep">
+          <path d="M24 24 L13 7 A20.25 20.25 0 0 1 41.54 13.88Z" fill="url(#sector)"/>
+          <path d="M24 24 L41.54 13.88" stroke="#b2fff4" stroke-width="1.5"/>
+        </g>
+        <circle cx="35" cy="17.6" r="2.7" fill="#d4fff4"/>
+      </g>
+    </g>
+    <g transform="translate(1056 110)">
+      <circle r="66" fill="url(#sea)"/>
+      <circle r="44" fill="#08201f" stroke="#92ffd4" stroke-opacity=".5"/>
+      <g transform="translate(-32 -32)"><circle cx="32" cy="32" r="28.5" fill="url(#gID)"/><path d="M18.8 32.2 28.2 41.5 45.8 22.7" pathLength="1" stroke="#073e32" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="6.6" class="tick"/></g>
+    </g>
+    <g font-family="Helvetica Neue, Helvetica, Arial, sans-serif">
+      <text x="71" y="99" font-size="17" letter-spacing="3.6" font-weight="600" fill="#bfbacb">A CUSTOM FRONTEND FOR T3 CODE</text>
+      <text x="65" y="193" font-size="92" font-weight="700" letter-spacing="-5" fill="#fffbfc">Fluid<tspan dx="20" font-family="Georgia, Times New Roman, serif" font-style="italic" font-weight="400" letter-spacing="-4" fill="url(#ink)">Motion</tspan></text>
+    </g>
+  </g>
+</svg>
