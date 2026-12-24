@@ -262,3 +262,80 @@ index 2f608acc..b6b71133 100644
    {
      id: "start-from-origin",
      title: msg("Start from remote"),
+diff --git a/apps/web/src/components/sidebar/SidebarUpdatePill.tsx b/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
+index bd033ce9..487ba0c3 100644
+--- a/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
++++ b/apps/web/src/components/sidebar/SidebarUpdatePill.tsx
+@@ -364,7 +364,7 @@ function SidebarUpdateControl() {
+       ? false
+       : showUpdateDetails
+         ? isDesktopUpdateButtonDisabled(state)
+-        : !canCheckForUpdate(state);
++        : updatesDenial !== undefined || !canCheckForUpdate(state);
+   const isInteractionDisabled = disabled || isActionPending || isRunningEverything;
+   const showReleaseNotesPopover =
+     !isRunningEverything && shouldUseSidebarUpdateReleaseNotesPopover(showUpdateDetails, state);
+@@ -420,7 +420,16 @@ function SidebarUpdateControl() {
+     const appCheck = bridge
+       .checkForUpdate()
+       .then((result) => {
+-        if (result.checked) return;
++        if (result.checked) {
++          if (result.state.status === "up-to-date") {
++            toastManager.add({
++              type: "info",
++              title: getDesktopUpdateButtonTooltip(result.state, messages),
++              description: gt`T3 Code ${{ version: result.state.currentVersion }}`,
++            });
++          }
++          return;
++        }
+         toastManager.add(
+           stackedThreadToast({
+             type: "error",
+@@ -518,7 +527,15 @@ function SidebarUpdateControl() {
+ 
+   let control: ReactNode = null;
+   // A run reports itself in the notice row above.
+-  if (run === null && (canRetryUpdateCheck || showUpdateDetails || showCheckIcon)) {
++  if (run === null && ((isElectron && state !== null) || showUpdateDetails || showCheckIcon)) {
++    const label = {
++      idle: canRetryUpdateCheck ? gt`Retry` : gt`Updates`,
++      checking: gt`Checking`,
++      available: gt`Update`,
++      downloading: gt`Updating`,
++      downloaded: confirmsEverything ? gt`Updates` : gt`Restart`,
++      everything: gt`Updates`,
++    }[iconStatus];
+     const statusIcon = (
+       <DesktopUpdateStatusIcon
+         key={showCheckIcon ? checkAnimationKey : iconStatus}
+@@ -537,7 +554,8 @@ function SidebarUpdateControl() {
+         }
+         aria-disabled={isInteractionDisabled || undefined}
+         className={cn(
+-          "inline-flex size-8 items-center justify-center rounded-md outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset",
++          "inline-flex h-8 min-w-8 max-w-full items-center justify-center gap-1.5 rounded-md outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset [&>svg]:shrink-0 [&>span:first-child]:shrink-0",
++          isDownloading ? "@min-[6rem]/update:pe-1" : "px-2",
+           isInteractionDisabled ? "cursor-not-allowed" : "cursor-pointer",
+           showUpdateIconState
+             ? cn("text-sidebar-foreground", !isInteractionDisabled && "hover:bg-sidebar-row-hover")
+@@ -573,11 +591,17 @@ function SidebarUpdateControl() {
+         }}
+       >
+         {statusIcon}
++        <span
++          aria-hidden
++          className="hidden truncate text-xs font-medium @min-[5.5rem]/update:inline"
++        >
++          {label}
++        </span>
+       </button>
+     );
+ 
+     control = (
+-      <SidebarMenuItem className="ms-auto shrink-0">
++      <SidebarMenuItem className="@container/update ms-auto flex min-w-8 max-w-24 flex-1 justify-end">
+         <Popover
+           handle={releaseNotesPopoverHandle}
+           open={releaseNotesOpen && showReleaseNotesPopover}
