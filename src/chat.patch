@@ -27,6 +27,59 @@ index 9546a32b..6573aaf1 100644
                aria-label={gt`Up next, message ${{ position: position + 1 }} of ${{ total: items.length }}, not sent`}
                aria-posinset={position + 1}
                aria-setsize={items.length}
+diff --git a/apps/web/src/components/chat/ThreadDetailsCard.tsx b/apps/web/src/components/chat/ThreadDetailsCard.tsx
+index 9177acac..964ef11f 100644
+--- a/apps/web/src/components/chat/ThreadDetailsCard.tsx
++++ b/apps/web/src/components/chat/ThreadDetailsCard.tsx
+@@ -12,6 +12,7 @@ import { ScrollArea } from "../ui/scroll-area";
+ import { cn } from "../../lib/utils";
+ import { Popover, PopoverPopup, PopoverCreateHandle } from "../ui/popover";
+ import { selectThreadPanelOpen, useRightPanelStore } from "../../rightPanelStore";
++import { usePanelAnimationSettings, usePanelPresence } from "../../panelAnimations";
+ import { useChatCanvas } from "./ChatCanvasContext";
+ import {
+   THREAD_DETAILS_CARD_GAP,
+@@ -51,6 +52,14 @@ export function ThreadDetailsCard({
+   const popoverOpen = useRightPanelStore((state) =>
+     selectThreadPanelOpen(state, threadRef, "popover"),
+   );
++  const { active, durationMs } = usePanelAnimationSettings();
++  const inline = usePanelPresence(
++    mode === "inline" && inlineOpen,
++    true,
++    active,
++    JSON.stringify([threadRef.environmentId, threadRef.threadId]),
++    durationMs,
++  );
+   const measurementKey = `${threadRef.environmentId}:${threadRef.threadId}:${preferredPlacement?.width ?? "popup"}:${contentKey}`;
+   const [measurements, setMeasurements] = useState({
+     key: measurementKey,
+@@ -123,6 +132,7 @@ export function ThreadDetailsCard({
+     <div
+       className={cn(
+         "dropdown-glass isolate contain-paint grid max-h-full grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl",
++        mode === "inline" && !inlineOpen && "opacity-0",
+         mode === "popover" &&
+           "max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))]",
+       )}
+@@ -164,7 +174,7 @@ export function ThreadDetailsCard({
+         useRightPanelStore.getState().setThreadPanelOpen(threadRef, "popover", open);
+       }}
+     >
+-      {placement && inlineOpen ? (
++      {placement && inline.present ? (
+         <aside
+           {...detailsArea}
+           data-workspace-focus-key={`details:${threadRef.environmentId}:${threadRef.threadId}`}
+@@ -181,6 +191,8 @@ export function ThreadDetailsCard({
+           }}
+           data-density={density}
+           data-thread-details-panel="inline"
++          data-details-motion={active || undefined}
++          inert={!inlineOpen}
+         >
+           {card}
+         </aside>
 diff --git a/apps/web/src/components/chat/TimelineUserMessageRow.tsx b/apps/web/src/components/chat/TimelineUserMessageRow.tsx
 index d6e23356..ec2933bc 100644
 --- a/apps/web/src/components/chat/TimelineUserMessageRow.tsx

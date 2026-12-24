@@ -100,7 +100,47 @@
   [data-settings-step-layer][data-settings-step-enter], [data-settings-title-text="enter"] {
     animation-timing-function: var(--rf-settle);
   }
-  [data-thread-details-panel="inline"] [data-thread-details-card],
+  /* The desktop card is anchored below the details button. Let interrupted
+     transitions reverse from the current frame when the toggle is pressed again. */
+  [data-thread-details-panel="inline"][data-details-motion] > [data-thread-details-card],
+  [data-slot="popover-popup"][data-workspace-area="details"]:not([data-instant]) {
+    transform-origin: calc(100% - 76px) top;
+    transition: scale 310ms cubic-bezier(.2,1.24,.34,1),
+                translate 280ms var(--rf-settle), opacity 155ms ease-out;
+  }
+  @starting-style {
+    [data-thread-details-panel="inline"][data-details-motion] > [data-thread-details-card] {
+      translate: 0 -14px;
+      scale: .9;
+      opacity: 0;
+    }
+  }
+  [data-slot="popover-popup"][data-workspace-area="details"]:not([data-instant])[data-starting-style] {
+    translate: 0 -14px;
+    scale: .9;
+    opacity: 0;
+  }
+  [data-thread-details-panel="inline"][inert] > [data-thread-details-card],
+  [data-slot="popover-popup"][data-workspace-area="details"]:not([data-instant])[data-ending-style] {
+    translate: 0 -9px;
+    scale: .94;
+    opacity: 0;
+    transition: scale min(160ms, var(--panel-animation-duration, 150ms)) var(--rf-out),
+                translate min(160ms, var(--panel-animation-duration, 150ms)) var(--rf-out),
+                opacity min(140ms, var(--panel-animation-duration, 150ms)) ease-in;
+  }
+
+  /* Keep the built-in height measurement for usage rows. */
+  [data-thread-details-card] :is([data-thread-details-block-id="usage"], [data-thread-details-block-id="context"]) [data-slot="collapsible-panel"] {
+    transition: height 245ms var(--rf-settle), opacity 165ms ease-out, translate 230ms var(--rf-settle);
+    &[data-starting-style], &[data-ending-style]:not([data-open]) {
+      opacity: 0;
+      translate: 0 -5px;
+    }
+    &[data-ending-style]:not([data-open]) {
+      transition: height 165ms cubic-bezier(.35,0,.45,1), opacity 110ms ease-in, translate 150ms ease-in;
+    }
+  }
   [data-preview-panel-mode="inline"]:not([data-workspace-unavailable]) :is([data-right-panel-tabbar], [data-file-browser-panel], [data-file-breadcrumbs]) {
     animation: rf-side 200ms var(--rf-settle);
   }
