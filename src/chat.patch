@@ -120,3 +120,145 @@ index 21e683b0..0b23d462 100644
        optimisticBlobPreviews.track(optimisticMessage);
      } else {
        optimisticBlobPreviews.release(optimisticMessage);
+diff --git a/apps/web/src/components/settings/ProjectWorktreeLayoutSettings.tsx b/apps/web/src/components/settings/ProjectWorktreeLayoutSettings.tsx
+index dd23ea1f..5d6fd833 100644
+--- a/apps/web/src/components/settings/ProjectWorktreeLayoutSettings.tsx
++++ b/apps/web/src/components/settings/ProjectWorktreeLayoutSettings.tsx
+@@ -135,7 +135,11 @@ function CheckoutWorktreeLayout({
+           key={command.kind}
+           title={
+             <span className="flex min-w-0 items-center gap-2">
+-              <span className="min-w-0 truncate">{m(COMMAND_TITLES[command.kind])}</span>
++              <span className="min-w-0 truncate">
++                {command.kind === "create" && command.command === '"$HOME/.local/bin/t3-sap" create'
++                  ? gt`Create with Sap`
++                  : m(COMMAND_TITLES[command.kind])}
++              </span>
+               {policyDenial !== undefined ? (
+                 <Badge size="sm" variant="outline">
+                   <T>Off</T>
+diff --git a/apps/web/src/components/settings/WorktreesSettings.tsx b/apps/web/src/components/settings/WorktreesSettings.tsx
+index 5b984a60..3ed85d75 100644
+--- a/apps/web/src/components/settings/WorktreesSettings.tsx
++++ b/apps/web/src/components/settings/WorktreesSettings.tsx
+@@ -1,5 +1,10 @@
+ import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
+-import { useGT } from "gt-react";
++import { T, useGT } from "gt-react";
++import { useState } from "react";
++import { ExternalLinkIcon } from "~/classicIcons";
++import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
++import { Button, InlineButton } from "../ui/button";
++import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+ 
+ import { AdvancedSettings } from "./AdvancedSettings";
+ import { BranchNamingSettings } from "./BranchNamingSettings";
+@@ -54,6 +59,79 @@ function StartFromRemoteRow() {
+   );
+ }
+ 
++const SAP_COMMAND = '"$HOME/.local/bin/t3-sap" enable .';
++
++export function SapWorktreesRow() {
++  const gt = useGT();
++  const searchableSetting = useSearchableSetting();
++  const { connectedEnvironments } = useSettingsScope();
++  const [open, setOpen] = useState(false);
++  const { copyToClipboard, isCopied } = useCopyToClipboard();
++  if (
++    !connectedEnvironments.some(
++      (environment) =>
++        environment.serverConfig?.environment.capabilities.fastWorktreeCheckout === true,
++    )
++  )
++    return null;
++
++  return (
++    <Collapsible open={open} onOpenChange={setOpen}>
++      <SettingsRow
++        {...searchableSetting("sap-worktrees")}
++        description={gt`On Apple silicon Macs, Sap can save disk space by sharing unchanged files between worktrees on the same APFS volume. Edits stay separate.`}
++        control={
++          <CollapsibleTrigger render={<Button size="sm" variant="outline" />}>
++            {open ? gt`Hide setup` : gt`Set up Sap`}
++          </CollapsibleTrigger>
++        }
++      >
++        <CollapsiblePanel>
++          <ol className="list-decimal space-y-2 py-3 ps-5 text-xs leading-normal text-muted-foreground">
++            <li>
++              <T>Install the experimental helper on the Mac that hosts the project.</T>{" "}
++              <InlineButton
++                render={
++                  <a
++                    href="https://github.com/umararshad4/umar-t3-custom-frontend/tree/main/sap"
++                    target="_blank"
++                    rel="noopener noreferrer"
++                  />
++                }
++              >
++                <T>Installation guide</T>
++                <ExternalLinkIcon aria-hidden className="size-3" />
++              </InlineButton>
++            </li>
++            <li>
++              <T>
++                For a single Git repository without a t3.json file, run this command at its root.
++                For multiple repositories, follow the guide.
++              </T>
++              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 p-2">
++                <code className="select-text break-all text-foreground">{SAP_COMMAND}</code>
++                <Button
++                  variant="outline"
++                  size="xs"
++                  onClick={() => copyToClipboard(SAP_COMMAND, undefined)}
++                >
++                  {isCopied ? gt`Copied` : gt`Copy command`}
++                </Button>
++              </div>
++            </li>
++            <li>
++              <T>
++                In Settings → Projects → Worktree layout, review and approve the Sap command before
++                creating a worktree.
++              </T>
++            </li>
++          </ol>
++        </CollapsiblePanel>
++      </SettingsRow>
++    </Collapsible>
++  );
++}
++
+ export function WorktreesSettingsPanel() {
+   const gt = useGT();
+   const searchableSetting = useSearchableSetting();
+@@ -68,6 +146,7 @@ export function WorktreesSettingsPanel() {
+       >
+         {!isProjectScope && <WorktreesDirectoryRow />}
+         <StartFromRemoteRow />
++        <SapWorktreesRow />
+         <AdvancedSettings targetIds={[searchableSetting("worktree-submodules").id]}>
+           <WorktreeSubmodulesRow />
+         </AdvancedSettings>
+diff --git a/apps/web/src/components/settings/settingsSearch.ts b/apps/web/src/components/settings/settingsSearch.ts
+index 2f608acc..b6b71133 100644
+--- a/apps/web/src/components/settings/settingsSearch.ts
++++ b/apps/web/src/components/settings/settingsSearch.ts
+@@ -1046,6 +1046,16 @@ const SETTINGS_SEARCH_ITEMS = [
+       msg("git submodule init recursive top-level none worktree t3.json"),
+     ],
+   },
++  {
++    id: "sap-worktrees",
++    title: msg("Sap worktrees"),
++    to: "/settings/worktrees",
++    scope: "project-defaults",
++    fastWorktreeCheckoutOnly: true,
++    searchTerms: [
++      msg("creation apple silicon mac apfs copy-on-write disk space git worktree layout"),
++    ],
++  },
+   {
+     id: "start-from-origin",
+     title: msg("Start from remote"),
