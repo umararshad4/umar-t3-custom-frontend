@@ -31,9 +31,13 @@ cd umar-t3-custom-frontend
 
 To switch back, choose **View → Restore Bundled Frontend** and select your previous theme in **Settings → Appearance**.
 
+## Optional Sap worktrees
+
+On Apple silicon Macs, open **Settings → Worktrees → Set up Sap** to get started. [Install the helper](sap/README.md) on the Mac hosting the project, enable each trusted repository, and approve its create command in T3. Eligible worktrees share unchanged files on APFS. Other users keep the standard worktree flow.
+
 ## How it works
 
-[build.sh](build.sh) fetches [Refurnish at 121103fd](https://github.com/maria-rcks/refurnish/tree/121103fdb09f1065995f0f7fc9e53e7369c20656) into a temporary directory. It applies [the chat changes](src/chat.patch), copies in [the prompt animation helper](src/promptEntrance.ts), installs dependencies using the upstream lockfile, and builds the web client. The desktop app, server, and conversations stay separate.
+[build.sh](build.sh) fetches [Refurnish at 121103fd](https://github.com/maria-rcks/refurnish/tree/121103fdb09f1065995f0f7fc9e53e7369c20656) into a temporary directory. It applies [the chat and settings changes](src/chat.patch), copies in [the prompt animation helper](src/promptEntrance.ts), installs dependencies using the upstream lockfile, and builds the web client. The desktop app, server, and conversations stay separate.
 
 The helper tracks a sent message by ID and measures the composer when the new bubble enters the viewport. The [theme CSS](theme/fluid-motion.css) controls the timing, motion, and inline SVG icons.
 

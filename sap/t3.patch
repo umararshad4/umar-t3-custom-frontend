@@ -1,0 +1,45 @@
+--- a/package.blood
++++ b/package.blood
+@@ -1,6 +1,6 @@
+ Package {
+     name: "sap"
+-    toolchain: "0.0.19"
++    toolchain: "0.0.22"
+     version: "0.1.0"
+     entry: "sap.main"
+     caps: [.Env, .Fs, .Process, .Stdio, .Scheduler]
+--- a/package.lock
++++ b/package.lock
+@@ -4,9 +4,9 @@
+       name: "verify"
+       url: "https://github.com/anomalyco/blood.git"
+       version: "0.1.0"
+-      ref: "refs/tags/v0.0.19"
+-      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+-      hash: "blake3:bb86ae2aaf9c1f2d3bfd1e104877c48ea7acab8fa62a836935cc54aeada63147"
++      ref: "refs/tags/v0.0.22"
++      commit: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
++      hash: "blake3:dc40d281d9ab28f910596b38fd177a0c8042bfa2a74fbcf88ef51d1455dc1e67"
+       path: "pkg/verify"
+       test_only: true
+     }
+--- a/worktree.blood
++++ b/worktree.blood
+@@ -79,7 +79,16 @@
+ priv fn preflight(req: Request) -> (Repo, Warming)
+     needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+     let (repo, warming) = source()?
+-    if std.sys.Fs.exists(req.path)? { fail Problem { why: "destination exists" } }
++    if std.sys.Fs.exists(req.path)? {
++        // T3 atomically reserves its worktree directory. Keep the reservation
++        // and require the same empty, nonsymlink destination as an explicit -b.
++        if (std.sys.Env.var("T3_SAP_EMPTY_ROOT") ?? "") != req.path
++            || (std.sys.Env.var("T3_WORKTREE_ROOT") ?? "") != req.path
++            || !req.path.starts_with("/") || std.sys.Fs.resolve(req.path)? != req.path {
++            fail Problem { why: "destination exists" }
++        }
++        check_destination(req.path, false)?
++    }
+     let destination = std.sys.Fs.resolve(req.path)?
+     let parent = std.path.parent(destination) ?? "/"
+     if std.sys.Fs.stat(parent)?.dev != std.sys.Fs.stat(repo.admin)?.dev {
