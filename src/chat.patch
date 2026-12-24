@@ -291,7 +291,7 @@ index 2f608acc..b6b71133 100644
      id: "start-from-origin",
      title: msg("Start from remote"),
 diff --git a/apps/web/src/components/sidebar/SidebarThreadRow.tsx b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
-index fbbb9c99..00ec1d4a 100644
+index fbbb9c99..714ae4f6 100644
 --- a/apps/web/src/components/sidebar/SidebarThreadRow.tsx
 +++ b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
 @@ -456,6 +456,9 @@ function SidebarThreadTooltip({
@@ -299,12 +299,12 @@ index fbbb9c99..00ec1d4a 100644
  }
  
 +const threadIconAction =
-+  "inline-flex h-full cursor-pointer items-center gap-0.5 rounded-md bg-transparent px-1.5 text-xs [&>svg]:size-3.5";
++  "inline-flex h-full w-6.5 shrink-0 cursor-pointer items-center justify-center rounded-md bg-transparent text-xs [&>svg]:size-4";
 +
  function SnoozeMenuButton(props: {
    open: boolean;
    onOpenChange: (open: boolean) => void;
-@@ -484,7 +487,7 @@ function SnoozeMenuButton(props: {
+@@ -484,10 +487,10 @@ function SnoozeMenuButton(props: {
                  onClick={(event) => event.stopPropagation()}
                  onDoubleClick={(event) => event.stopPropagation()}
                  className={cn(
@@ -312,8 +312,25 @@ index fbbb9c99..00ec1d4a 100644
 +                  threadIconAction,
                    onDismissWoke
                      ? "text-info-foreground"
-                     : "text-muted-foreground hover:text-foreground",
-@@ -1073,6 +1076,8 @@ type SidebarThreadRowProps = {
+-                    : "text-muted-foreground hover:text-foreground",
++                    : "text-(--sidebar-icon-color) hover:text-sidebar-foreground",
+                 )}
+               />
+             }
+@@ -495,11 +498,7 @@ function SnoozeMenuButton(props: {
+         }
+         label={onDismissWoke ? gt`Woke from snooze` : <T>Snooze thread</T>}
+       >
+-        {onDismissWoke ? (
+-          <AlarmClockFilledIcon className="size-3.5" />
+-        ) : (
+-          <ClockIcon className="size-3.5" />
+-        )}
++        {onDismissWoke ? <AlarmClockFilledIcon /> : <ClockIcon size={16} />}
+       </SharedTooltipTrigger>
+       <MenuPopup side="bottom" align="end">
+         {onDismissWoke ? (
+@@ -1073,6 +1072,8 @@ type SidebarThreadRowProps = {
    settlementSupported: boolean;
    snoozeSupported: boolean;
    pinningSupported: boolean;
@@ -322,7 +339,7 @@ index fbbb9c99..00ec1d4a 100644
    multiplePullRequestsSupported: boolean;
    isPinned: boolean;
    sortable?: SortableThreadRowBag | undefined;
-@@ -1702,6 +1707,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1702,6 +1703,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
    // The Pinned heading already says so, and there the glyph is only the unpin button, shown on hover
    // or focus. A pinned group still marks which of its members are pinned.
    const inPinnedSection = props.section === "pinned" && variant !== "outline";
@@ -331,21 +348,21 @@ index fbbb9c99..00ec1d4a 100644
    const pinIndicator = showPin ? (
      props.pinningSupported && canOperateThread && !sortable?.isDragging ? (
        <SharedTooltipTrigger
-@@ -1711,8 +1718,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1711,8 +1714,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
              aria-label={gt`Unpin thread`}
              onClick={handleUnpinClick}
              className={cn(
 -              "group/unpin inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
 +              "group/unpin outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
 +              pinWithSnooze
-+                ? cn(threadIconAction, "text-muted-foreground")
++                ? cn(threadIconAction, "text-(--sidebar-icon-color)")
 +                : "inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65",
                inPinnedSection &&
 +                !pinWithSnooze &&
                  "opacity-0 group-any-hover/sidebar-row:opacity-100 focus-visible:opacity-100 any-pointer-coarse:opacity-100",
              )}
            />
-@@ -1741,6 +1752,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1741,6 +1748,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
      )
    ) : null;
  
@@ -355,7 +372,7 @@ index fbbb9c99..00ec1d4a 100644
    const hostPressureIcon = (
      <SidebarThreadHostPressureIcon environmentId={thread.environmentId} threadId={thread.id} />
    );
-@@ -2102,6 +2116,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2102,6 +2112,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                  <XIcon className="size-3.5" />
                </SharedTooltipTrigger>
              ) : null}
@@ -363,7 +380,25 @@ index fbbb9c99..00ec1d4a 100644
              {showSnoozeButton ? (
                <SnoozeMenuButton
                  open={snoozeMenuOpen}
-@@ -2321,7 +2336,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2121,7 +2132,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+                     aria-label={gt`Settle thread`}
+                     onClick={handleSettleClick}
+                     onPointerDown={handleActionPointerDown}
+-                    className="-mr-1.5 inline-flex cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground"
++                    className="-mr-1.5 inline-flex cursor-pointer items-center gap-0.75 rounded-md bg-transparent ps-1.25 pe-1.5 text-xs text-(--sidebar-icon-color) hover:text-sidebar-foreground"
+                   />
+                 }
+                 label={
+@@ -2130,7 +2141,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+                   </>
+                 }
+               >
+-                <CheckIcon className="size-3.5" />
++                <CheckIcon className="size-4" />
+                 <T>Settle</T>
+               </SharedTooltipTrigger>
+             ) : null}
+@@ -2321,7 +2332,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                      <T>Regenerating title</T>
                    </span>
                  ) : null}
@@ -372,7 +407,7 @@ index fbbb9c99..00ec1d4a 100644
                  {hostPressureIcon}
                </>
              }
-@@ -2530,7 +2545,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2530,7 +2541,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
              ) : multiline ? (
                titleLineItems
              ) : null}
@@ -381,7 +416,7 @@ index fbbb9c99..00ec1d4a 100644
              {hostPressureIcon}
              {multiline || !shows("terminals") ? null : terminalStatusIcon}
              {multiline || !shows("issues") ? null : issueBadge}
-@@ -2643,6 +2658,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2643,6 +2654,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                        snoozeMenuOpen && "pointer-events-auto static opacity-100",
                      )}
                    >
@@ -389,7 +424,25 @@ index fbbb9c99..00ec1d4a 100644
                      {showSnoozeButton ? (
                        <SnoozeMenuButton
                          open={snoozeMenuOpen}
-@@ -2755,7 +2771,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2662,7 +2674,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+                             aria-label={gt`Settle thread`}
+                             onClick={handleSettleClick}
+                             onPointerDown={handleActionPointerDown}
+-                            className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-transparent px-2 text-xs text-muted-foreground hover:text-foreground"
++                            className="inline-flex cursor-pointer items-center rounded-md bg-transparent px-1.5 text-xs text-(--sidebar-icon-color) hover:text-sidebar-foreground"
+                           />
+                         }
+                         label={
+@@ -2671,7 +2683,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+                           </>
+                         }
+                       >
+-                        <CheckIcon className="size-3" />
++                        <CheckIcon className="size-4" />
+                       </SharedTooltipTrigger>
+                     ) : null}
+                   </span>
+@@ -2755,7 +2767,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                {renderLine("top", topTokens.slice(0, leadingTopTokens))}
                {/* Left of the status slot, the pin would slide when hover swaps the
                    label for the wider row controls. */}
