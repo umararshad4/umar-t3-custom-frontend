@@ -291,7 +291,7 @@ index 2f608acc..b6b71133 100644
      id: "start-from-origin",
      title: msg("Start from remote"),
 diff --git a/apps/web/src/components/sidebar/SidebarThreadRow.tsx b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
-index fbbb9c99..714ae4f6 100644
+index fbbb9c99..2c066b02 100644
 --- a/apps/web/src/components/sidebar/SidebarThreadRow.tsx
 +++ b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
 @@ -456,6 +456,9 @@ function SidebarThreadTooltip({
@@ -339,35 +339,44 @@ index fbbb9c99..714ae4f6 100644
    multiplePullRequestsSupported: boolean;
    isPinned: boolean;
    sortable?: SortableThreadRowBag | undefined;
-@@ -1702,6 +1703,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1473,7 +1474,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+   // Closing here, not just masking, keeps the menu from reopening when the button returns.
+   if (snoozeMenuOpenRaw && !showSnoozeButton) setSnoozeMenuOpen(false);
+   const snoozeMenuOpen = snoozeMenuOpenRaw && showSnoozeButton;
+-  const hasStatusSlotControls = props.settlementSupported || showSnoozeButton || hasUnsentDraft;
+   const jumpHintLabel = snoozeMenuOpen ? null : props.jumpLabel;
+   const handlePrClick = (event: ReactMouseEvent<HTMLElement>, targetUrl?: string) => {
+     const url = targetUrl ?? pr?.url ?? currentLinkedPr?.url;
+@@ -1702,6 +1702,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
    // The Pinned heading already says so, and there the glyph is only the unpin button, shown on hover
    // or focus. A pinned group still marks which of its members are pinned.
    const inPinnedSection = props.section === "pinned" && variant !== "outline";
-+  const pinWithSnooze =
-+    inPinnedSection && showSnoozeButton && variantAction === "settle" && !props.keepPinByTitle;
++  const pinInActions = inPinnedSection && variantAction === "settle" && !props.keepPinByTitle;
    const pinIndicator = showPin ? (
      props.pinningSupported && canOperateThread && !sortable?.isDragging ? (
        <SharedTooltipTrigger
-@@ -1711,8 +1714,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1711,8 +1712,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
              aria-label={gt`Unpin thread`}
              onClick={handleUnpinClick}
              className={cn(
 -              "group/unpin inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
 +              "group/unpin outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-+              pinWithSnooze
++              pinInActions
 +                ? cn(threadIconAction, "text-(--sidebar-icon-color)")
 +                : "inline-flex cursor-pointer items-center rounded-sm text-muted-foreground/65",
                inPinnedSection &&
-+                !pinWithSnooze &&
++                !pinInActions &&
                  "opacity-0 group-any-hover/sidebar-row:opacity-100 focus-visible:opacity-100 any-pointer-coarse:opacity-100",
              )}
            />
-@@ -1741,6 +1748,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1741,6 +1746,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
      )
    ) : null;
  
-+  const titlePin = pinWithSnooze ? null : pinIndicator;
-+  const actionPin = pinWithSnooze ? pinIndicator : null;
++  const titlePin = pinInActions ? null : pinIndicator;
++  const actionPin = pinInActions ? pinIndicator : null;
++  const hasPinOrSnooze = actionPin !== null || showSnoozeButton;
++  const hasStatusSlotControls = props.settlementSupported || hasPinOrSnooze || hasUnsentDraft;
 +
    const hostPressureIcon = (
      <SidebarThreadHostPressureIcon environmentId={thread.environmentId} threadId={thread.id} />
@@ -407,6 +416,15 @@ index fbbb9c99..714ae4f6 100644
                  {hostPressureIcon}
                </>
              }
+@@ -2416,7 +2427,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+     const hoverControlRenders =
+       variantAction === "unsnooze"
+         ? props.snoozeSupported
+-        : props.settlementSupported || (variantAction !== "unsettle" && showSnoozeButton);
++        : props.settlementSupported || (variantAction !== "unsettle" && hasPinOrSnooze);
+     return (
+       <li
+         data-thread-item={threadKey}
 @@ -2530,7 +2541,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
              ) : multiline ? (
                titleLineItems
@@ -416,7 +434,28 @@ index fbbb9c99..714ae4f6 100644
              {hostPressureIcon}
              {multiline || !shows("terminals") ? null : terminalStatusIcon}
              {multiline || !shows("issues") ? null : issueBadge}
-@@ -2643,6 +2654,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2554,10 +2565,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+                   className={cn(
+                     "inline-flex justify-end tabular-nums text-secondary-label transition-opacity",
+                     hoverControlRenders && "group-any-hover/sidebar-row:opacity-0",
+-                    // Snooze and Settle are wider than the time, so they take its place instead of
++                    // Multiple actions are wider than the time, so they take its place instead of
+                     // covering the title. Hidden, it must not take their clicks.
+                     hoverControlRenders &&
+-                      ((variantAction === "settle" && showSnoozeButton) || outline) &&
++                      ((variantAction === "settle" && hasPinOrSnooze) || outline) &&
+                       "group-any-hover/sidebar-row:pointer-events-none group-any-hover/sidebar-row:absolute group-any-hover/sidebar-row:right-0",
+                     // The open menu takes the row's hover, so it holds the label where hover put it.
+                     snoozeMenuOpen && "pointer-events-none absolute right-0 opacity-0",
+@@ -2637,12 +2648,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+                   <span
+                     className={cn(
+                       "pointer-events-none absolute inset-y-0 right-0 -mr-2 flex items-stretch self-stretch opacity-0 transition-opacity has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 group-any-hover/sidebar-row:pointer-events-auto group-any-hover/sidebar-row:opacity-100",
+-                      showSnoozeButton && "group-any-hover/sidebar-row:static",
++                      hasPinOrSnooze && "group-any-hover/sidebar-row:static",
+                       controlsTakeRoom,
+-                      showSnoozeButton && "has-[:focus-visible]:static",
++                      hasPinOrSnooze && "has-[:focus-visible]:static",
                        snoozeMenuOpen && "pointer-events-auto static opacity-100",
                      )}
                    >
