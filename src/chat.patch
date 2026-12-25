@@ -781,7 +781,7 @@ index 24184ad7..50070bc1 100644
          ) : null}
        </div>
 diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
-index 55496c19..187615c8 100644
+index 55496c19..51d124ef 100644
 --- a/apps/web/src/components/Sidebar.tsx
 +++ b/apps/web/src/components/Sidebar.tsx
 @@ -140,6 +140,7 @@ import {
@@ -808,6 +808,19 @@ index 55496c19..187615c8 100644
                            multiplePullRequestsSupported={serverConfigs.has(thread.environmentId)}
                            isPinned={thread.pinnedAt != null}
                            dropVerb={dragState?.activeKey === threadKey ? dragVerb(thread) : null}
+@@ -4709,6 +4712,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+         </SidebarGroup>
+       </SidebarContent>
+       <SidebarChromeFooter
++        browserThreadRef={
++          routeThreadRef ??
++          (routeDraftThread
++            ? scopeThreadRef(routeDraftThread.environmentId, routeDraftThread.threadId)
++            : null)
++        }
+         onRevealShelf={revealShelf}
+         settledCount={settledCount}
+         snoozedCount={snoozedThreads.length}
 diff --git a/apps/web/src/components/ThreadHoverCard.tsx b/apps/web/src/components/ThreadHoverCard.tsx
 index bef7d57a..53e2dfe3 100644
 --- a/apps/web/src/components/ThreadHoverCard.tsx
@@ -2596,6 +2609,203 @@ index 86099e14..6d535f6a 100644
 +      strokeWidth={2.5}
        onAnimationIteration={onCheckAnimationIteration}
      />
+   );
+diff --git a/apps/web/src/components/sidebar/SidebarChrome.tsx b/apps/web/src/components/sidebar/SidebarChrome.tsx
+index 8597f157..a56941e7 100644
+--- a/apps/web/src/components/sidebar/SidebarChrome.tsx
++++ b/apps/web/src/components/sidebar/SidebarChrome.tsx
+@@ -1,7 +1,20 @@
++import { DEFAULT_BROWSER_PROFILE_ID, type ScopedThreadRef } from "@t3tools/contracts";
++import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
++import { getBrowserDefaults } from "~/browser/browserDefaults";
++import { canOpenLinksInApp } from "~/browser/browserLinkTarget";
++import { openUrlInPreview } from "~/browser/openFileInPreview";
++import { useOpenInSystemBrowser } from "~/browser/useOpenInSystemBrowser";
++import { readThreadPreviewState, setActivePreviewTab } from "~/previewStateStore";
++import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
++import { previewEnvironment } from "~/state/preview";
++import { useAtomCommand } from "~/state/use-atom-command";
++import { GitHubIcon } from "../Icons";
++import { dockFloatingPreviewInPanel } from "../preview/agentOpenedPreviews";
++import { toastManager } from "../ui/toast";
+ import { ArrowLeftIcon, ChartNoAxesColumnIcon, SettingsIcon } from "~/classicIcons";
+ import type { ReactNode } from "react";
+ import { T, useGT } from "gt-react";
+-import { memo, useEffect } from "react";
++import { memo, useEffect, useRef, useState } from "react";
+ import { useLocation, useNavigate } from "@tanstack/react-router";
+ 
+ import { useAtomValue } from "@effect/atom-react";
+@@ -31,7 +44,12 @@ import {
+ import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
+ import { readIssueListPreferences } from "../issue/issueListPreferences";
+ import { IssueGlyph } from "../issue/issuePresentation";
+-import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
++import {
++  isAppModalPage,
++  useCloseAppModal,
++  isSidebarUtilityPage,
++  useNavigateToMainApp,
++} from "./mainAppLocation";
+ import { publishSidebarHistoryShelves, type SidebarHistoryShelf } from "./sidebarHistoryShelves";
+ import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
+ import { SidebarNotices } from "./SidebarNotices";
+@@ -130,18 +148,27 @@ export function SidebarBrandWidthProbe({
+ 
+ function SidebarUtilityItem({
+   icon,
++  pending,
+   label,
+   onClick,
+ }: {
+   icon: ReactNode;
++  pending?: boolean;
+   label: string;
+   onClick: () => void;
+ }) {
+   return (
+-    <SidebarMenuItem className="shrink-0">
++    <SidebarMenuItem className="shrink-0 @max-[14.5rem]/footer:w-6 @max-[14.5rem]/footer:-me-0.5">
+       <SharedTooltipTrigger
+         render={
+-          <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
++          <SidebarMenuButton
++            className="max-w-full"
++            disabled={pending}
++            aria-busy={pending || undefined}
++            aria-label={label}
++            onClick={onClick}
++            size="icon"
++          >
+             {icon}
+           </SidebarMenuButton>
+         }
+@@ -157,7 +184,98 @@ interface SidebarHistoryShelfProps {
+   onRevealShelf: (shelf: SidebarHistoryShelf) => void;
+ }
+ 
+-const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
++const GITHUB_URL = "https://github.com/";
++
++// Only inspect this thread's open tabs on click. Keep other profiles and hidden
++// automation tabs separate, and prefer the live URL after in-page navigation.
++function githubTab(ref: ScopedThreadRef) {
++  const state = readThreadPreviewState(ref);
++  const { surfaces } = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
++  const profile = getBrowserDefaults().profileId;
++  let match: string | null = null;
++  for (const surface of surfaces) {
++    if (surface.kind !== "preview" || !surface.resourceId) continue;
++    const id = surface.resourceId;
++    const session = state.sessions[id];
++    if (
++      !session ||
++      session.reveal === false ||
++      state.closingTabIds.has(id) ||
++      state.suppressedTabIds.has(id) ||
++      (session.profileId ?? DEFAULT_BROWSER_PROFILE_ID) !== profile
++    )
++      continue;
++    const nav = state.desktopByTabId[id]?.navStatus ?? session.navStatus;
++    if ((nav._tag === "Loading" || nav._tag === "Success") && nav.url.startsWith(GITHUB_URL)) {
++      if (id === state.activeTabId) return id;
++      match = id;
++    }
++  }
++  return match;
++}
++
++function GitHubShortcut({
++  threadRef,
++  closeSidebar,
++}: {
++  threadRef: ScopedThreadRef | null;
++  closeSidebar: () => void;
++}) {
++  const gt = useGT();
++  const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
++  const openExternal = useOpenInSystemBrowser(null);
++  const modalOpen = useLocation({ select: (location) => isAppModalPage(location.pathname) });
++  const closeModal = useCloseAppModal();
++  const [pending, setPending] = useState(false);
++  const opening = useRef(false);
++  const open = async () => {
++    if (opening.current) return;
++    opening.current = true;
++    setPending(true);
++    try {
++      closeSidebar();
++      if (!threadRef || !canOpenLinksInApp(threadRef)) {
++        await openExternal(GITHUB_URL);
++        return;
++      }
++      if (modalOpen) void closeModal();
++      const panels = useRightPanelStore.getState();
++      const tabId = githubTab(threadRef);
++      if (tabId) {
++        setActivePreviewTab(threadRef, tabId);
++        panels.openBrowser(threadRef, tabId);
++      } else {
++        const result = await openUrlInPreview({ threadRef, url: GITHUB_URL, openPreview });
++        if (result._tag === "Failure") {
++          if (!isAtomCommandInterrupted(result))
++            toastManager.add({ type: "error", title: gt`Could not open GitHub` });
++          return;
++        }
++      }
++      dockFloatingPreviewInPanel(threadRef);
++      panels.setMaximized(threadRef, true);
++    } catch {
++      toastManager.add({ type: "error", title: gt`Could not open GitHub` });
++    } finally {
++      opening.current = false;
++      setPending(false);
++    }
++  };
++  return (
++    <SidebarUtilityItem
++      icon={<GitHubIcon aria-hidden />}
++      label="GitHub"
++      pending={pending}
++      onClick={() => void open()}
++    />
++  );
++}
++
++const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
++  browserThreadRef,
++}: {
++  browserThreadRef: ScopedThreadRef | null;
++}) {
+   const navigate = useNavigate();
+   const navigateToMainApp = useNavigateToMainApp();
+   const gt = useGT();
+@@ -230,6 +348,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
+             label={gt`Settings`}
+             onClick={handleSettingsClick}
+           />
++          <GitHubShortcut threadRef={browserThreadRef} closeSidebar={closeMobileSidebar} />
+           {pullRequestsSupported && !hiddenEntries.includes("pullRequests") ? (
+             <SidebarUtilityItem
+               icon={<PullRequestGlyph.pullRequest />}
+@@ -283,14 +402,15 @@ function usePublishHistoryShelves({
+ 
+ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
+   isElectron,
++  browserThreadRef,
+   ...shelves
+-}: SidebarHistoryShelfProps & { isElectron: boolean }) {
++}: SidebarHistoryShelfProps & { isElectron: boolean; browserThreadRef: ScopedThreadRef | null }) {
+   usePublishHistoryShelves(shelves);
+   return (
+     <SidebarFooter className="relative">
+       <SidebarNotices />
+-      <div className={cn(isElectron && "drag-region")}>
+-        <SidebarUtilityMenu />
++      <div className={cn("@container/footer", isElectron && "drag-region")}>
++        <SidebarUtilityMenu browserThreadRef={browserThreadRef} />
+       </div>
+     </SidebarFooter>
    );
 diff --git a/apps/web/src/components/sidebar/SidebarThreadRow.tsx b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
 index fbbb9c99..6e2cbcaa 100644
