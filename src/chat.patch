@@ -1373,7 +1373,7 @@ index 86099e14..6d535f6a 100644
      />
    );
 diff --git a/apps/web/src/components/sidebar/SidebarThreadRow.tsx b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
-index fbbb9c99..72564211 100644
+index fbbb9c99..6e2cbcaa 100644
 --- a/apps/web/src/components/sidebar/SidebarThreadRow.tsx
 +++ b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
 @@ -1,3 +1,18 @@
@@ -1936,15 +1936,24 @@ index fbbb9c99..72564211 100644
    const jumpHintLabel = snoozeMenuOpen ? null : props.jumpLabel;
    const handlePrClick = (event: ReactMouseEvent<HTMLElement>, targetUrl?: string) => {
      const url = targetUrl ?? pr?.url ?? currentLinkedPr?.url;
-@@ -1702,6 +2123,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
-   // The Pinned heading already says so, and there the glyph is only the unpin button, shown on hover
-   // or focus. A pinned group still marks which of its members are pinned.
+@@ -1699,11 +2120,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+   ) : null;
+   const showPin =
+     props.isPinned && (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
+-  // The Pinned heading already says so, and there the glyph is only the unpin button, shown on hover
+-  // or focus. A pinned group still marks which of its members are pinned.
++  // A pinned thread can appear in a group, project folder, or Working. The row's
++  // actions determine where Unpin goes. Only the resting badge depends on the shelf.
    const inPinnedSection = props.section === "pinned" && variant !== "outline";
-+  const pinInActions = inPinnedSection && variantAction === "settle" && !props.hasTouchPointer;
++  const canUnpin = props.pinningSupported && canOperateThread && !sortable?.isDragging;
++  const pinInActions = canUnpin && variantAction === "settle" && !props.hasTouchPointer;
    const pinIndicator = showPin ? (
-     props.pinningSupported && canOperateThread && !sortable?.isDragging ? (
+-    props.pinningSupported && canOperateThread && !sortable?.isDragging ? (
++    canUnpin ? (
        <SharedTooltipTrigger
-@@ -1711,8 +2133,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+         render={
+           <button
+@@ -1711,8 +2134,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
              aria-label={gt`Unpin thread`}
              onClick={handleUnpinClick}
              className={cn(
@@ -1958,19 +1967,31 @@ index fbbb9c99..72564211 100644
                  "opacity-0 group-any-hover/sidebar-row:opacity-100 focus-visible:opacity-100 any-pointer-coarse:opacity-100",
              )}
            />
-@@ -1741,6 +2167,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1741,6 +2168,15 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
      )
    ) : null;
  
 +  const titlePin = pinInActions ? null : pinIndicator;
 +  const actionPin = pinInActions ? pinIndicator : null;
++  const restingPin =
++    actionPin && !inPinnedSection ? (
++      <PinIcon aria-hidden className="me-1 size-4 shrink-0 text-(--sidebar-icon-color)" />
++    ) : null;
 +  const hasPinOrSnooze = actionPin !== null || showSnoozeButton;
 +  const hasStatusSlotControls = props.settlementSupported || hasPinOrSnooze || hasUnsentDraft;
 +
    const hostPressureIcon = (
      <SidebarThreadHostPressureIcon environmentId={thread.environmentId} threadId={thread.id} />
    );
-@@ -2102,6 +2533,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2072,6 +2508,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+             "flex items-center self-center justify-self-end tabular-nums text-secondary-label",
+           )}
+         >
++          {restingPin}
+           {label}
+         </span>
+         {hasStatusSlotControls ? (
+@@ -2102,6 +2539,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                  <XIcon className="size-3.5" />
                </SharedTooltipTrigger>
              ) : null}
@@ -1978,7 +1999,7 @@ index fbbb9c99..72564211 100644
              {showSnoozeButton ? (
                <SnoozeMenuButton
                  open={snoozeMenuOpen}
-@@ -2121,7 +2553,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2121,7 +2559,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                      aria-label={gt`Settle thread`}
                      onClick={handleSettleClick}
                      onPointerDown={handleActionPointerDown}
@@ -1987,7 +2008,7 @@ index fbbb9c99..72564211 100644
                    />
                  }
                  label={
-@@ -2130,7 +2562,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2130,7 +2568,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                    </>
                  }
                >
@@ -1996,7 +2017,7 @@ index fbbb9c99..72564211 100644
                  <T>Settle</T>
                </SharedTooltipTrigger>
              ) : null}
-@@ -2264,7 +2696,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2264,7 +2702,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
        >
          <ThreadHoverCardTrigger
            card={detailsTooltip}
@@ -2011,7 +2032,7 @@ index fbbb9c99..72564211 100644
            render={
              <div
                ref={rowRef}
-@@ -2321,12 +2759,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2321,12 +2765,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                      <T>Regenerating title</T>
                    </span>
                  ) : null}
@@ -2026,7 +2047,7 @@ index fbbb9c99..72564211 100644
                  {sortable?.isDragging
                    ? dragDestination
                    : renderStatusSlot(inboxTime, "h-[1.125rem]")}
-@@ -2416,7 +2855,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2416,7 +2861,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
      const hoverControlRenders =
        variantAction === "unsnooze"
          ? props.snoozeSupported
@@ -2035,7 +2056,7 @@ index fbbb9c99..72564211 100644
      return (
        <li
          data-thread-item={threadKey}
-@@ -2462,7 +2901,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2462,7 +2907,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
          ) : null}
          <ThreadHoverCardTrigger
            card={detailsTooltip}
@@ -2050,7 +2071,7 @@ index fbbb9c99..72564211 100644
            render={
              <div
                ref={rowRef}
-@@ -2530,7 +2975,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2530,7 +2981,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
              ) : multiline ? (
                titleLineItems
              ) : null}
@@ -2059,7 +2080,7 @@ index fbbb9c99..72564211 100644
              {hostPressureIcon}
              {multiline || !shows("terminals") ? null : terminalStatusIcon}
              {multiline || !shows("issues") ? null : issueBadge}
-@@ -2539,6 +2984,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2539,12 +2990,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                  <T>Regenerating title</T>
                </span>
              ) : null}
@@ -2067,9 +2088,21 @@ index fbbb9c99..72564211 100644
              {sortable?.isDragging ? (
                dragDestination
              ) : (
-@@ -2554,10 +3000,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+               <span
+                 className={cn(
+-                  "relative ml-auto flex h-6 shrink-0 items-center justify-end",
++                  "group/sidebar-status-slot relative ml-auto flex h-6 shrink-0 items-center justify-end",
+                   !outline && "min-w-8",
+                   props.sweepAction !== null && "hidden",
+                   jumpHintLabel && JUMP_HINT_SLOT_CLASS_NAME,
+@@ -2552,17 +3004,20 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+               >
+                 <span
                    className={cn(
-                     "inline-flex justify-end tabular-nums text-secondary-label transition-opacity",
+-                    "inline-flex justify-end tabular-nums text-secondary-label transition-opacity",
++                    "inline-flex items-center justify-end tabular-nums text-secondary-label transition-opacity",
++                    actionPin &&
++                      "group-has-[:focus-visible]/sidebar-status-slot:absolute group-has-[:focus-visible]/sidebar-status-slot:right-0 group-has-[:focus-visible]/sidebar-status-slot:opacity-0",
                      hoverControlRenders && "group-any-hover/sidebar-row:opacity-0",
 -                    // Snooze and Settle are wider than the time, so they take its place instead of
 +                    // Multiple actions are wider than the time, so they take its place instead of
@@ -2080,7 +2113,13 @@ index fbbb9c99..72564211 100644
                        "group-any-hover/sidebar-row:pointer-events-none group-any-hover/sidebar-row:absolute group-any-hover/sidebar-row:right-0",
                      // The open menu takes the row's hover, so it holds the label where hover put it.
                      snoozeMenuOpen && "pointer-events-none absolute right-0 opacity-0",
-@@ -2637,12 +3083,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+                   )}
+                 >
++                  {restingPin}
+                   {pendingSync ? (
+                     <span className="text-xs">
+                       <PendingSyncLabel />
+@@ -2637,12 +3092,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                    <span
                      className={cn(
                        "pointer-events-none absolute inset-y-0 right-0 -mr-2 flex items-stretch self-stretch opacity-0 transition-opacity has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 group-any-hover/sidebar-row:pointer-events-auto group-any-hover/sidebar-row:opacity-100",
@@ -2096,7 +2135,7 @@ index fbbb9c99..72564211 100644
                      {showSnoozeButton ? (
                        <SnoozeMenuButton
                          open={snoozeMenuOpen}
-@@ -2662,7 +3109,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2662,7 +3118,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                              aria-label={gt`Settle thread`}
                              onClick={handleSettleClick}
                              onPointerDown={handleActionPointerDown}
@@ -2105,7 +2144,7 @@ index fbbb9c99..72564211 100644
                            />
                          }
                          label={
-@@ -2671,7 +3118,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2671,7 +3127,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                            </>
                          }
                        >
@@ -2114,7 +2153,7 @@ index fbbb9c99..72564211 100644
                        </SharedTooltipTrigger>
                      ) : null}
                    </span>
-@@ -2704,7 +3151,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2704,7 +3160,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
      >
        <ThreadHoverCardTrigger
          card={detailsTooltip}
@@ -2129,7 +2168,7 @@ index fbbb9c99..72564211 100644
          render={
            <div
              ref={rowRef}
-@@ -2755,10 +3208,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2755,10 +3217,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                {renderLine("top", topTokens.slice(0, leadingTopTokens))}
                {/* Left of the status slot, the pin would slide when hover swaps the
                    label for the wider row controls. */}
