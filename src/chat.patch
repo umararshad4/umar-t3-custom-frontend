@@ -88,6 +88,686 @@ index bef7d57a..53e2dfe3 100644
        <div
          className={cn(
            "grid text-xs text-muted-foreground",
+diff --git a/apps/web/src/components/chat/ExpandedImageDialog.tsx b/apps/web/src/components/chat/ExpandedImageDialog.tsx
+index 86d36eb8..8e9d056d 100644
+--- a/apps/web/src/components/chat/ExpandedImageDialog.tsx
++++ b/apps/web/src/components/chat/ExpandedImageDialog.tsx
+@@ -2,6 +2,7 @@ import { memo, useRef, useState, type ReactNode, type KeyboardEvent } from "reac
+ import { flushSync } from "react-dom";
+ import { useGT } from "gt-react";
+ import {
++  Columns2Icon,
+   ChevronLeftIcon,
+   ChevronRightIcon,
+   ImageIcon,
+@@ -13,7 +14,11 @@ import {
+ import { cn } from "~/lib/utils";
+ import { Button } from "../ui/button";
+ import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
+-import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview";
++import type {
++  ComparisonImage,
++  ExpandedImageItem,
++  ExpandedImagePreview,
++} from "./ExpandedImagePreview";
+ import { resolveExternalWebLinkHost } from "./externalLinkContextMenu";
+ import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls";
+ import { OpenMediaLink } from "../media/OpenMediaLink";
+@@ -128,12 +133,100 @@ function ExpandedVideo({ item }: { readonly item: ExpandedImageItem }) {
+   );
+ }
+ 
++function ComparisonLayer({ image }: { image: ComparisonImage }) {
++  const gt = useGT();
++  const asset = image.attachment;
++  const resolved = useAssetUrlState(
++    asset?.environmentId ?? null,
++    asset ? { _tag: "attachment", attachmentId: asset.attachmentId } : null,
++  );
++  const url = asset ? (resolved._tag === "Success" ? resolved.url : null) : image.src;
++  const [failed, setFailed] = useState(false);
++  if (failed || (!url && resolved._tag === "Failure"))
++    return <span role="alert">{gt`Image unavailable. Choose another image.`}</span>;
++  return url ? (
++    <img
++      src={url}
++      alt={image.name}
++      draggable={false}
++      onError={() => setFailed(true)}
++      className="size-full object-contain"
++    />
++  ) : (
++    <span role="status">{gt`Loading image…`}</span>
++  );
++}
++
++// Move only the clipping edge during a drag. The two bitmaps keep the same bounds.
++function ImageComparison({
++  before,
++  choices,
++}: {
++  before: ExpandedImageItem;
++  choices: ComparisonImage[];
++}) {
++  const gt = useGT();
++  const [index, setIndex] = useState(0);
++  const after = choices[index] ?? choices[0]!;
++  return (
++    <div className="flex w-[var(--media-width)] flex-col gap-2 text-xs text-white" dir="ltr">
++      <div className="flex items-center justify-between gap-4">
++        <span className="min-w-0 truncate">
++          {gt`Before`} · {before.name}
++        </span>
++        <label className="flex max-w-[60%] min-w-0 items-center gap-2">
++          {gt`After`}
++          <select
++            aria-label={gt`Compare with`}
++            value={index}
++            className="min-w-0 rounded-lg bg-black/70 px-2 py-1.5 text-white ring-1 ring-white/20 focus-visible:outline-2"
++            onChange={(e) => setIndex(Number(e.target.value))}
++          >
++            {choices.map((choice, i) => (
++              <option key={choice.attachmentId ?? choice.src ?? choice.name} value={i}>
++                {i + 1} · {choice.name}
++              </option>
++            ))}
++          </select>
++        </label>
++      </div>
++      <div className="relative isolate h-[calc(var(--media-height)-3rem)] overflow-hidden rounded-xl bg-black shadow-2xl ring-1 ring-white/15 [--split:50%]">
++        <ComparisonLayer image={before} />
++        <div className="absolute inset-0 flex items-center justify-center bg-black [clip-path:inset(0_0_0_var(--split))]">
++          <ComparisonLayer key={after.attachmentId ?? after.src} image={after} />
++        </div>
++        <input
++          type="range"
++          min="0"
++          max="100"
++          defaultValue="50"
++          aria-label={gt`Image divider`}
++          className="peer absolute inset-0 m-0 size-full cursor-ew-resize touch-none opacity-0"
++          onInput={(e) =>
++            e.currentTarget.parentElement?.style.setProperty("--split", e.currentTarget.value + "%")
++          }
++        />
++        <div
++          aria-hidden
++          className="pointer-events-none absolute inset-y-0 left-[var(--split)] flex w-px items-center justify-center bg-white shadow-md peer-focus-visible:[&>span]:ring-inset peer-focus-visible:[&>span]:ring-4 peer-focus-visible:[&>span]:ring-ring"
++        >
++          <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-white text-black shadow-lg">
++            <ChevronLeftIcon className="size-3.5" />
++            <ChevronRightIcon className="size-3.5" />
++          </span>
++        </div>
++      </div>
++    </div>
++  );
++}
++
+ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
+   preview,
+   onClose,
+   onAttachFile,
+ }: ExpandedImageDialogProps) {
+   const gt = useGT();
++  const [comparing, setComparing] = useState(false);
+   const [imageOffset, setImageOffset] = useState(0);
+   const [failedImageSrc, setFailedImageSrc] = useState<string | null>(null);
+   const [accessibilityDetailsSrc, setAccessibilityDetailsSrc] = useState<string | null>(null);
+@@ -223,7 +316,12 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
+   };
+ 
+   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+-    if (event.defaultPrevented || isContextMenuOpen() || event.target instanceof HTMLVideoElement)
++    if (
++      comparing ||
++      event.defaultPrevented ||
++      isContextMenuOpen() ||
++      event.target instanceof HTMLVideoElement
++    )
+       return;
+     if (!editing && zoomableImageRef.current?.pan(event.key)) {
+       event.preventDefault();
+@@ -245,6 +343,18 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
+ 
+   if (!item) return null;
+   const isVideo = item.type === "video";
++  const choices: ComparisonImage[] = preview.images.flatMap((image, i) =>
++    i === index || image.type === "video" || !image.src
++      ? []
++      : [
++          {
++            attachmentId: image.attachmentId,
++            name: editedImages[i]?.file.name ?? image.name,
++            src: editedImages[i]?.src ?? image.src,
++          },
++        ],
++  );
++  if (preview.comparisonImages) choices.push(...preview.comparisonImages);
+   const editTarget = editing && !isVideo ? item.edit : undefined;
+   const imageUnavailable = item.src === null || failedImageSrc === item.src;
+   const openOriginalLink =
+@@ -270,6 +380,11 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
+           eventDetails.cancel();
+           return;
+         }
++        if (comparing && eventDetails.reason === "escape-key") {
++          eventDetails.cancel();
++          setComparing(false);
++          return;
++        }
+         // While drawing, Escape cancels the drawing and nothing else closes the preview.
+         if (editing) {
+           eventDetails.cancel();
+@@ -318,7 +433,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
+             </Button>
+           </div>
+         )}
+-        {imageCount > 1 && (
++        {imageCount > 1 && !comparing && (
+           <Button
+             type="button"
+             size="icon"
+@@ -347,62 +462,86 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
+                 {item.name}
+                 {imageCount > 1 ? ` (${index + 1}/${imageCount})` : ""}
+               </span>
+-              {accessibilityDetails && item.source ? (
++              {!isVideo && choices.length > 0 && !showingAccessibilityDetails && (
+                 <SharedTooltipTrigger
++                  label={comparing ? gt`Exit comparison` : gt`Compare images`}
+                   render={
+                     <Button
+-                      aria-label={contentsLabel}
+-                      aria-pressed={showingAccessibilityDetails}
+-                      onClick={() =>
+-                        setAccessibilityDetailsSrc(showingAccessibilityDetails ? null : item.src)
+-                      }
+-                      size="icon-micro"
+-                      variant="overlay"
++                      type="button"
++                      variant="media-close"
++                      size="icon"
++                      aria-label={comparing ? gt`Exit comparison` : gt`Compare images`}
++                      aria-pressed={comparing}
++                      disabled={imageUnavailable}
++                      onClick={() => setComparing(!comparing)}
+                     />
+                   }
+-                  label={contentsLabel}
+                 >
+-                  {showingAccessibilityDetails ? (
+-                    <ImageIcon className="size-3" aria-hidden="true" />
+-                  ) : (
+-                    <TextIcon className="size-3" aria-hidden="true" />
+-                  )}
++                  <Columns2Icon aria-hidden />
+                 </SharedTooltipTrigger>
+-              ) : item.source ? (
+-                <SnapShotContentsButton source={item.source} side="top" />
+-              ) : null}
+-              {onAttachFile ? (
+-                <AttachPreviewFileButton
+-                  source={actionsSource}
+-                  disabled={
+-                    (item.src === null && actionsSource.asset === undefined) ||
+-                    (!isVideo && failedImageSrc === item.src)
+-                  }
+-                  onAttach={onAttachFile}
+-                />
+-              ) : null}
+-              {item.onCopySnapshot && (
+-                <div className="-my-1.5">
+-                  <SnapShotCopyButton onCopy={item.onCopySnapshot} />
+-                </div>
+               )}
+-              {item.edit && !isVideo ? (
+-                <SharedTooltipTrigger
+-                  render={
+-                    <Button
+-                      ref={editButtonRef}
+-                      aria-label={gt`Draw on image`}
+-                      disabled={showingAccessibilityDetails || imageUnavailable}
+-                      onClick={() => setEditing(true)}
+-                      size="icon"
+-                      variant="media-close"
++              {!comparing && (
++                <>
++                  {accessibilityDetails && item.source ? (
++                    <SharedTooltipTrigger
++                      render={
++                        <Button
++                          aria-label={contentsLabel}
++                          aria-pressed={showingAccessibilityDetails}
++                          onClick={() =>
++                            setAccessibilityDetailsSrc(
++                              showingAccessibilityDetails ? null : item.src,
++                            )
++                          }
++                          size="icon-micro"
++                          variant="overlay"
++                        />
++                      }
++                      label={contentsLabel}
++                    >
++                      {showingAccessibilityDetails ? (
++                        <ImageIcon className="size-3" aria-hidden="true" />
++                      ) : (
++                        <TextIcon className="size-3" aria-hidden="true" />
++                      )}
++                    </SharedTooltipTrigger>
++                  ) : item.source ? (
++                    <SnapShotContentsButton source={item.source} side="top" />
++                  ) : null}
++                  {onAttachFile ? (
++                    <AttachPreviewFileButton
++                      source={actionsSource}
++                      disabled={
++                        (item.src === null && actionsSource.asset === undefined) ||
++                        (!isVideo && failedImageSrc === item.src)
++                      }
++                      onAttach={onAttachFile}
+                     />
+-                  }
+-                  label={gt`Draw on image`}
+-                >
+-                  <PencilIcon aria-hidden="true" />
+-                </SharedTooltipTrigger>
+-              ) : null}
++                  ) : null}
++                  {item.onCopySnapshot && (
++                    <div className="-my-1.5">
++                      <SnapShotCopyButton onCopy={item.onCopySnapshot} />
++                    </div>
++                  )}
++                  {item.edit && !isVideo ? (
++                    <SharedTooltipTrigger
++                      render={
++                        <Button
++                          ref={editButtonRef}
++                          aria-label={gt`Draw on image`}
++                          disabled={showingAccessibilityDetails || imageUnavailable}
++                          onClick={() => setEditing(true)}
++                          size="icon"
++                          variant="media-close"
++                        />
++                      }
++                      label={gt`Draw on image`}
++                    >
++                      <PencilIcon aria-hidden="true" />
++                    </SharedTooltipTrigger>
++                  ) : null}
++                </>
++              )}
+               <Button
+                 type="button"
+                 ref={closeButtonRef}
+@@ -414,7 +553,9 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
+                 <XIcon aria-hidden="true" />
+               </Button>
+             </div>
+-            {item.type === "video" ? (
++            {comparing && choices.length > 0 ? (
++              <ImageComparison before={item} choices={choices} />
++            ) : item.type === "video" ? (
+               <ExpandedVideo key={index} item={item} />
+             ) : showingAccessibilityDetails ? (
+               accessibilityDetails ? (
+@@ -461,7 +602,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
+             )}
+           </div>
+         </MediaActions>
+-        {imageCount > 1 && (
++        {imageCount > 1 && !comparing && (
+           <Button
+             type="button"
+             size="icon"
+diff --git a/apps/web/src/components/chat/ExpandedImagePreview.tsx b/apps/web/src/components/chat/ExpandedImagePreview.tsx
+index c32aa955..53844a45 100644
+--- a/apps/web/src/components/chat/ExpandedImagePreview.tsx
++++ b/apps/web/src/components/chat/ExpandedImagePreview.tsx
+@@ -25,6 +25,7 @@ import { isHeicImageFile } from "../../lib/imageCompression";
+ import type { EditedImage, ImageAnnotationTarget } from "./ImageAnnotationOverlay";
+ 
+ export interface ExpandedImageItem {
++  attachmentId?: string;
+   src: string | null;
+   name: string;
+   mimeType?: string;
+@@ -41,7 +42,15 @@ export interface ExpandedImageItem {
+   actionsSource?: MediaActionSource;
+ }
+ 
++export interface ComparisonImage {
++  attachmentId?: string | undefined;
++  name: string;
++  src: string | null;
++  attachment?: { environmentId: EnvironmentId; attachmentId: string };
++}
++
+ export interface ExpandedImagePreview {
++  comparisonImages?: ComparisonImage[];
+   images: ExpandedImageItem[];
+   index: number;
+ }
+@@ -220,6 +229,7 @@ export function buildExpandedImagePreview(
+   }
+   return {
+     images: previewableImages.map((image) => ({
++      attachmentId: image.id,
+       src: image.src,
+       name: image.name,
+       mimeType: image.mimeType,
+diff --git a/apps/web/src/components/chat/MessageCopyButton.tsx b/apps/web/src/components/chat/MessageCopyButton.tsx
+index 66bad5a0..dca29896 100644
+--- a/apps/web/src/components/chat/MessageCopyButton.tsx
++++ b/apps/web/src/components/chat/MessageCopyButton.tsx
+@@ -1,6 +1,13 @@
+ import { useMessages, useGT } from "gt-react";
+-import { memo, useRef } from "react";
+-import { CheckIcon, CopyIcon, type LucideIcon } from "~/classicIcons";
++import { MessageBookmarks } from "./timelineRowContext";
++import { use, memo, useState, useSyncExternalStore, useRef, type ReactNode } from "react";
++import * as Schema from "effect/Schema";
++import {
++  readLocalStorageValue,
++  subscribeLocalStorageKey,
++  writeLocalStorageValue,
++} from "../../hooks/useLocalStorage";
++import { BookmarkIcon, CheckIcon, CopyIcon, type LucideIcon } from "~/classicIcons";
+ import { Button } from "../ui/button";
+ import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
+ import {
+@@ -60,3 +67,86 @@ export const MessageCopyButton = memo(function MessageCopyButton({
+     </SharedTooltipTrigger>
+   );
+ });
++
++const bookmarkSchema = Schema.Array(Schema.String);
++const emptyBookmarks: readonly string[] = [];
++// Read on mount and on storage events. Streaming renders reuse the same snapshot.
++function bookmarkSource(threadKey: string | null) {
++  const key = "t3code:message-bookmarks:v1:" + threadKey;
++  const toggle = (id: string) =>
++    writeLocalStorageValue(
++      key,
++      (previous) =>
++        previous.includes(id) ? previous.filter((value) => value !== id) : [...previous, id],
++      emptyBookmarks,
++      bookmarkSchema,
++    );
++  const read = () =>
++    threadKey
++      ? { ids: new Set(readLocalStorageValue(key, emptyBookmarks, bookmarkSchema)), toggle }
++      : null;
++  let snapshot = read();
++  return {
++    threadKey,
++    current: () => snapshot,
++    subscribe: (notify: () => void) => {
++      if (!threadKey) return () => {};
++      const refresh = () => {
++        const next = read();
++        if (
++          next &&
++          snapshot &&
++          next.ids.size === snapshot.ids.size &&
++          Array.from(next.ids).every((id) => snapshot?.ids.has(id))
++        )
++          return;
++        snapshot = next;
++        notify();
++      };
++      const stop = subscribeLocalStorageKey(key, refresh);
++      refresh();
++      return stop;
++    },
++  };
++}
++
++export function MessageBookmarkProvider({
++  threadKey,
++  children,
++}: {
++  threadKey: string | null;
++  children: ReactNode;
++}) {
++  const [source, setSource] = useState(() => bookmarkSource(threadKey));
++  if (source.threadKey !== threadKey) setSource(bookmarkSource(threadKey));
++  const value = useSyncExternalStore(source.subscribe, source.current, source.current);
++  return <MessageBookmarks value={value}>{children}</MessageBookmarks>;
++}
++
++export function MessageBookmarkButton({ id }: { id: string }) {
++  const gt = useGT();
++  const bookmarks = use(MessageBookmarks);
++  if (!bookmarks) return null;
++  const saved = bookmarks.ids.has(id);
++  const label = saved ? gt`Remove bookmark` : gt`Bookmark message`;
++  return (
++    <SharedTooltipTrigger
++      label={label}
++      render={
++        <Button
++          type="button"
++          variant="ghost-muted"
++          size="xs"
++          aria-label={label}
++          aria-pressed={saved}
++          onClick={() => bookmarks.toggle(id)}
++        />
++      }
++    >
++      <BookmarkIcon
++        aria-hidden
++        className={saved ? "size-3.5 fill-current text-warning-foreground" : "size-3.5"}
++      />
++    </SharedTooltipTrigger>
++  );
++}
+diff --git a/apps/web/src/components/chat/MessagesTimeline.tsx b/apps/web/src/components/chat/MessagesTimeline.tsx
+index cb212e16..b9f60179 100644
+--- a/apps/web/src/components/chat/MessagesTimeline.tsx
++++ b/apps/web/src/components/chat/MessagesTimeline.tsx
+@@ -74,7 +74,7 @@ import {
+ } from "@legendapp/list/react";
+ import { type PendingApproval, type TimelineEntry } from "../../session-logic";
+ import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
+-import { type ChatFileAttachment, type TurnDiffSummary } from "../../types";
++import { isImageAttachment, type ChatFileAttachment, type TurnDiffSummary } from "../../types";
+ import {
+   ArrowRightIcon,
+   BotIcon,
+@@ -87,7 +87,7 @@ import {
+ } from "~/classicIcons";
+ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
+ import { Skeleton } from "../ui/skeleton";
+-import { ExpandedImagePreview } from "./ExpandedImagePreview";
++import { type ComparisonImage, ExpandedImagePreview } from "./ExpandedImagePreview";
+ import {
+   CHAT_TIMELINE_ANCHOR_OFFSET,
+   readTimelinePosition,
+@@ -125,11 +125,13 @@ import { type HandoffTimelineRun } from "./V2LifecycleRow";
+ import { TimelineSystemDivider } from "./TimelineSystemDivider";
+ 
+ import { forwardWheelToTimeline } from "./timelineMinimapWheel";
+-import { TimelineMinimap } from "./TimelineMinimap";
++import { MessageBookmarkProvider } from "./MessageCopyButton";
++import { SavedMessages, TimelineMinimap } from "./TimelineMinimap";
+ import {
+   type TimelineRowSharedState,
+   type TimelineRowActivityState,
+   TimelineRowCtx,
++  MessageBookmarks,
+   TimelineRowActivityCtx,
+   type WorkGroupViewState,
+   type TimelineRow,
+@@ -400,11 +402,20 @@ export function MessagesTimeline(props: MessagesTimelineProps) {
+   const findOpen = find?.findOpen ?? props.findOpen;
+   return (
+     <McpServerIconsProvider environmentId={props.activeThreadEnvironmentId}>
+-      <ConversationTimeline
+-        {...props}
+-        {...find}
+-        liveFollowEnabled={!findOpen && props.liveFollowEnabled}
+-      />
++      <MessageBookmarkProvider
++        threadKey={
++          parseScopedThreadKey(props.routeThreadKey)?.environmentId ===
++            props.activeThreadEnvironmentId && props.activeThreadEnvironmentId !== "guest"
++            ? props.routeThreadKey
++            : null
++        }
++      >
++        <ConversationTimeline
++          {...props}
++          {...find}
++          liveFollowEnabled={!findOpen && props.liveFollowEnabled}
++        />
++      </MessageBookmarkProvider>
+     </McpServerIconsProvider>
+   );
+ }
+@@ -665,7 +676,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
+   );
+   const toolCallVisibility =
+     findActive && preferredToolCallVisibility === "zen" ? "hideAll" : preferredToolCallVisibility;
+-  const revealedMessageId = citationRequest?.citation.messageId ?? null;
++  const [savedReveal, setSavedReveal] = useState<{ key: string; id: MessageId } | null>(null);
++  if (savedReveal && savedReveal.key !== listIdentityKey) setSavedReveal(null);
++  const revealedMessageId =
++    citationRequest?.citation.messageId ??
++    (savedReveal?.key === listIdentityKey ? savedReveal.id : null);
+   // Imported turns fold under synthetic keys, not the entries' run ids.
+   const findFoldRunIds = findActive
+     ? timelineTurnFoldRunIdsByEntryId(
+@@ -882,7 +897,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
+   );
+   // Run status/timestamps change per stream event; keep them out of shared row context.
+   const runs = useStableHandoffRuns(runsProp);
+-  const minimapItems = deriveTimelineMinimapItems(rows);
++  const bookmarks = useContext(MessageBookmarks);
++  const minimapItems = deriveTimelineMinimapItems(rows, bookmarks?.ids);
+   const minimapRowIndices = minimapItems.map((item) => item.rowIndex);
+   const restoreRowIndex = restoringThreadPosition
+     ? (resolveTimelineOpeningTarget(rows, rememberedPosition, anchorLastUserMessage)?.index ?? -1)
+@@ -1487,6 +1503,75 @@ const ConversationTimeline = memo(function ConversationTimeline({
+     };
+   };
+ 
++  const jumpToRow = (index: number) => {
++    navigateTimeline();
++    void listRef.current?.scrollToIndex({
++      index,
++      animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
++      viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
++    });
++  };
++  // A completed turn may have folded since the message was bookmarked. Resolve
++  // the actual index only after the virtual list has committed the expanded rows.
++  const jumpToMessage = useStableCallback((id: MessageId) => {
++    const index = rows.findIndex((row) => row.kind === "message" && row.message.id === id);
++    if (index < 0) return false;
++    jumpToRow(index);
++    return true;
++  });
++  const jumpToSaved = (entry: Extract<TimelineEntry, { kind: "message" }>) => {
++    const id = entry.message.id;
++    if (jumpToMessage(id)) return;
++    const run = timelineTurnFoldRunIdsByEntryId(
++      {
++        timelineEntries,
++        latestRun,
++        runningRunId,
++        isWorking,
++        runlessWorkActive,
++        toolCallVisibility,
++        revealedMessageId: id,
++      },
++      m,
++    ).get(entry.id);
++    const attempt = entry.attempt;
++    flushSync(() => {
++      if (run) setExpandedRunIds((current) => new Set(current).add(run));
++      if (attempt?.status === "superseded")
++        setExpandedAttemptIds((current) => new Set(current).add(attempt.id));
++      setSavedReveal({ key: listIdentityKey, id });
++    });
++    jumpToMessage(id);
++  };
++  // Gather references on open, without fetching or decoding the other messages' images.
++  const openWithComparisons = useStableCallback((preview: ExpandedImagePreview) => {
++    if (!citationThreadRef || !preview.images[preview.index]?.attachmentId) {
++      onImageExpand(preview);
++      return;
++    }
++    const seen = new Set(preview.images.map((image) => image.attachmentId));
++    const comparisonImages: ComparisonImage[] = [];
++    for (const row of rows) {
++      if (row.kind !== "message" || row.message.role !== "user") continue;
++      for (const image of row.message.attachments ?? []) {
++        if (!isImageAttachment(image) || seen.has(image.id)) continue;
++        seen.add(image.id);
++        const url = image.previewUrl;
++        comparisonImages.push(
++          url?.startsWith("blob:") || url?.startsWith("data:")
++            ? { name: image.name, src: url, attachmentId: image.id }
++            : {
++                name: image.name,
++                attachmentId: image.id,
++                src: null,
++                attachment: { environmentId: activeThreadEnvironmentId, attachmentId: image.id },
++              },
++        );
++      }
++    }
++    onImageExpand({ ...preview, comparisonImages: comparisonImages.reverse() });
++  });
++
+   // Built from props after the last hook so the compiler can memoize the row context; a map
+   // made before a hook would rebuild it, and re-render every row, on each streamed update.
+   const pendingApprovalsByRequestId = new Map(
+@@ -1515,7 +1600,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
+     onRevertToTurnCount,
+     onRunShellCommand,
+     findActive,
+-    onImageExpand,
++    onImageExpand: openWithComparisons,
+     onFileOpen,
+     onUseArtifactTemplate,
+     onSendAppMessage,
+@@ -1967,20 +2052,23 @@ const ConversationTimeline = memo(function ConversationTimeline({
+               ListHeaderComponent={listHeader}
+               ListFooterComponent={timelineListFooter}
+             />
++            {bookmarks?.ids.size ? (
++              <SavedMessages
++                key={routeThreadKey}
++                entries={timelineEntries}
++                timestampFormat={timestampFormat}
++                onJump={jumpToSaved}
++                loadEarlier={historyHasMore ? historyControls?.onLoadEarlier : undefined}
++                loading={historyLoading}
++              />
++            ) : null}
+             <TimelineMinimap
+               ref={minimapRef}
+               items={minimapItems}
+               gutter={minimapGutter}
+               stripMap={minimapStripMap}
+               onWheel={forwardMinimapWheel}
+-              onSelect={(item) => {
+-                navigateTimeline();
+-                void listRef.current?.scrollToIndex({
+-                  index: item.rowIndex,
+-                  animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+-                  viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
+-                });
+-              }}
++              onSelect={(item) => jumpToRow(item.rowIndex)}
+             />
+           </TooltipScrollDismissArea>
+         </TimelineRowActivityCtx>
 diff --git a/apps/web/src/components/chat/QueuedRunsControl.tsx b/apps/web/src/components/chat/QueuedRunsControl.tsx
 index 9546a32b..6573aaf1 100644
 --- a/apps/web/src/components/chat/QueuedRunsControl.tsx
@@ -170,19 +850,208 @@ index 9177acac..964ef11f 100644
          >
            {card}
          </aside>
+diff --git a/apps/web/src/components/chat/TimelineAssistantRows.tsx b/apps/web/src/components/chat/TimelineAssistantRows.tsx
+index b02e634d..a76954fd 100644
+--- a/apps/web/src/components/chat/TimelineAssistantRows.tsx
++++ b/apps/web/src/components/chat/TimelineAssistantRows.tsx
+@@ -25,7 +25,7 @@ import { ProposedPlanCard } from "./ProposedPlanCard";
+ import { HtmlRenderFrame } from "./HtmlRenderFrame";
+ import { McpAppFrame } from "./McpAppFrame";
+ import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
+-import { MessageCopyButton } from "./MessageCopyButton";
++import { MessageBookmarkButton, MessageCopyButton } from "./MessageCopyButton";
+ import { AssistantCitationSource } from "./AssistantCitationSource";
+ import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
+ import { cn } from "~/lib/utils";
+@@ -310,6 +310,7 @@ function AssistantMessageMeta({
+           {formatDayAwareTimestamp(message.updatedAt, ctx.timestampFormat, undefined, undefined, m)}
+         </SharedTooltipTrigger>
+       )}
++      {!message.streaming && <MessageBookmarkButton id={message.id} />}
+     </div>
+   );
+ }
+diff --git a/apps/web/src/components/chat/TimelineMinimap.tsx b/apps/web/src/components/chat/TimelineMinimap.tsx
+index 981b4f07..779d1e98 100644
+--- a/apps/web/src/components/chat/TimelineMinimap.tsx
++++ b/apps/web/src/components/chat/TimelineMinimap.tsx
+@@ -1,5 +1,17 @@
+-import { resolveTimelineMinimapPreview, type TimelineMinimapItem } from "./timelineMinimapItems";
++import type { TimelineEntry } from "../../session-logic";
++import { formatDayAwareTimestamp } from "../../timestampFormat";
++import type { TimestampFormat } from "@t3tools/contracts/settings";
++import { MessageBookmarks } from "./timelineRowContext";
++import { MessageBookmarkButton } from "./MessageCopyButton";
++import { Popover, PopoverTrigger, PopoverPopup } from "../ui/popover";
++
++import {
++  markdownMessagePreview,
++  resolveTimelineMinimapPreview,
++  type TimelineMinimapItem,
++} from "./timelineMinimapItems";
+ import {
++  use,
+   useImperativeHandle,
+   useRef,
+   useState,
+@@ -7,8 +19,8 @@ import {
+   type MouseEvent,
+   type Ref,
+ } from "react";
+-import { T, useGT } from "gt-react";
+-import { ChevronDownIcon, ChevronUpIcon } from "~/classicIcons";
++import { T, useGT, useMessages } from "gt-react";
++import { BookmarkIcon, ChevronDownIcon, ChevronUpIcon } from "~/classicIcons";
+ import { isElectron } from "~/env";
+ import { setMinimapAudioActive, useMinimapAudioSync } from "./minimapAudioSync";
+ import { Button } from "../ui/button";
+@@ -305,6 +317,7 @@ export function TimelineMinimap({
+                   aria-hidden="true"
+                   className={cn(
+                     "pointer-events-none absolute left-0 h-0.5 w-6 origin-left -translate-y-1/2 rounded-full transition-transform duration-150 after:absolute after:inset-0 after:rounded-full after:bg-foreground/55 after:opacity-0 after:transition-opacity after:duration-150 data-[in-view=true]:after:opacity-100",
++                    "data-bookmarked:bg-warning-foreground data-bookmarked:after:bg-warning-foreground",
+                     hasNavigationRoom && "max-w-full",
+                     activeDistance === 0 ? "bg-muted-foreground/60" : "bg-muted-foreground/25",
+                     activeDistance === 0
+@@ -316,6 +329,7 @@ export function TimelineMinimap({
+                           : "scale-x-[0.333]",
+                   )}
+                   data-in-view="false"
++                  data-bookmarked={markItems.some((item) => item.bookmarked) ? "" : undefined}
+                   data-minimap-strip
+                   key={markItems[0]?.id ?? index}
+                   ref={(node) => {
+@@ -420,3 +434,99 @@ function TimelineMinimapNavigationButton({
+     </Tooltip>
+   );
+ }
++
++export function SavedMessages({
++  entries,
++  timestampFormat,
++  onJump,
++  loadEarlier,
++  loading,
++}: {
++  entries: readonly TimelineEntry[];
++  timestampFormat: TimestampFormat;
++  onJump: (entry: Extract<TimelineEntry, { kind: "message" }>) => void;
++  loadEarlier: (() => void) | undefined;
++  loading: boolean;
++}) {
++  const bookmarks = use(MessageBookmarks);
++  const gt = useGT();
++  const [open, setOpen] = useState(false);
++  const m = useMessages();
++  if (!bookmarks?.ids.size) return null;
++  const saved = new Map<string, Extract<TimelineEntry, { kind: "message" }>>();
++  if (open)
++    for (const entry of entries) {
++      if (entry.kind === "message" && bookmarks.ids.has(entry.message.id))
++        saved.set(entry.message.id, entry);
++    }
++  return (
++    <div className="absolute start-2 top-2 z-40">
++      <Popover open={open} onOpenChange={setOpen}>
++        <PopoverTrigger
++          aria-label={gt`Saved messages`}
++          render={<Button variant="glass" size="icon-sm" />}
++        >
++          <BookmarkIcon className="size-4 fill-current text-warning-foreground" aria-hidden />
++        </PopoverTrigger>
++        <PopoverPopup width="md" padding="compact" align="start" aria-label={gt`Saved messages`}>
++          {open && (
++            <div className="flex flex-col gap-1">
++              <div className="border-b border-border pb-2 text-sm font-medium">{gt`Saved in this thread`}</div>
++              <div className="max-h-80 overflow-y-auto overscroll-contain">
++                {Array.from(bookmarks.ids)
++                  .reverse()
++                  .map((id) => {
++                    const entry = saved.get(id);
++                    const message = entry?.message;
++                    const label = message
++                      ? markdownMessagePreview(message.text) || gt`Attachment`
++                      : loadEarlier
++                        ? gt`Load earlier messages`
++                        : gt`Message unavailable`;
++                    return (
++                      <div key={id} className="flex min-w-0 items-center gap-1 py-0.5">
++                        <MessageBookmarkButton id={id} />
++                        <Button
++                          className="min-w-0 flex-1 justify-start text-start"
++                          variant="ghost"
++                          size="xs-multiline"
++                          disabled={!message && (!loadEarlier || loading)}
++                          onClick={() => {
++                            if (!entry) {
++                              loadEarlier?.();
++                              return;
++                            }
++                            setOpen(false);
++                            onJump(entry);
++                          }}
++                        >
++                          <span className="line-clamp-2 min-w-0 wrap-anywhere" dir="auto">
++                            {label}
++                          </span>
++                          {message && (
++                            <time
++                              aria-hidden
++                              dateTime={message.createdAt}
++                              className="ms-auto shrink-0 text-xs font-normal text-muted-foreground tabular-nums"
++                            >
++                              {formatDayAwareTimestamp(
++                                message.createdAt,
++                                timestampFormat,
++                                undefined,
++                                undefined,
++                                m,
++                              )}
++                            </time>
++                          )}
++                        </Button>
++                      </div>
++                    );
++                  })}
++              </div>
++            </div>
++          )}
++        </PopoverPopup>
++      </Popover>
++    </div>
++  );
++}
 diff --git a/apps/web/src/components/chat/TimelineUserMessageRow.tsx b/apps/web/src/components/chat/TimelineUserMessageRow.tsx
-index d6e23356..ec2933bc 100644
+index d6e23356..fb2aa604 100644
 --- a/apps/web/src/components/chat/TimelineUserMessageRow.tsx
 +++ b/apps/web/src/components/chat/TimelineUserMessageRow.tsx
-@@ -69,6 +69,7 @@ import {
+@@ -68,7 +68,8 @@ import {
+   SnapShotAttachmentDetails,
  } from "./SnapShotAttachmentDetails";
  import { GuestMessageName, guestBubbleClassName } from "./guestMessageStyle";
- import { MessageCopyButton } from "./MessageCopyButton";
+-import { MessageCopyButton } from "./MessageCopyButton";
++import { MessageBookmarkButton, MessageCopyButton } from "./MessageCopyButton";
 +import { revealSentPrompt } from "./promptEntrance";
  import { promptLinkFor } from "../promptLinks/copyPromptLink";
  import { PierreEntryIcon } from "./PierreEntryIcon";
  import { formatBytes } from "../../lib/formatBytes";
-@@ -1258,6 +1259,7 @@ function UserTimelineRow({
+@@ -587,6 +588,7 @@ function AutomationMessageRow({
+               {typeof revertTurnCount === "number" && (
+                 <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
+               )}
++              <MessageBookmarkButton id={row.message.id} />
+               <MessageCopyButton text={text} variant="ghost" />
+               {promptLink !== null && (
+                 <MessageCopyButton
+@@ -1162,6 +1164,7 @@ function UserTimelineRow({
+         {typeof revertTurnCount === "number" && (
+           <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
+         )}
++        <MessageBookmarkButton id={row.message.id} />
+         {copyText && (
+           <MessageCopyButton
+             text={contextClipboardFragment ? copyText : plainText}
+@@ -1258,6 +1261,7 @@ function UserTimelineRow({
            !folded && !mediaOnly && !fileCardsOnly && !audioOnly && "p-3",
            folded && expanded && "w-full",
          )}
@@ -191,10 +1060,41 @@ index d6e23356..ec2933bc 100644
        >
          {/* Outside the fold so a collapsed message still has a heading to navigate to. */}
 diff --git a/apps/web/src/components/chat/timelineMinimapItems.ts b/apps/web/src/components/chat/timelineMinimapItems.ts
-index 211eff3c..3870470d 100644
+index 211eff3c..884487f8 100644
 --- a/apps/web/src/components/chat/timelineMinimapItems.ts
 +++ b/apps/web/src/components/chat/timelineMinimapItems.ts
-@@ -184,7 +184,7 @@ export function markdownPlainText(
+@@ -19,16 +19,22 @@ import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
+ export interface TimelineMinimapItem {
+   readonly id: string;
+   readonly rowIndex: number;
++  bookmarked?: boolean;
+   readonly userText: string | null;
+   readonly assistantText: string | null;
+ }
+ 
+ export function deriveTimelineMinimapItems(
+   rows: ReadonlyArray<MessagesTimelineRow>,
++  saved?: ReadonlySet<string>,
+ ): TimelineMinimapItem[] {
+   const items: TimelineMinimapItem[] = [];
+   for (let index = 0; index < rows.length; index += 1) {
+     const row = rows[index];
++    if (row?.kind === "message" && row.message.role === "assistant" && saved?.has(row.message.id)) {
++      const turn = items.at(-1);
++      if (turn) turn.bookmarked = true;
++    }
+     if (row?.kind !== "message" || row.message.role !== "user") {
+       continue;
+     }
+@@ -36,6 +42,7 @@ export function deriveTimelineMinimapItems(
+     items.push({
+       id: row.id,
+       rowIndex: index,
++      ...(saved?.has(row.message.id) ? { bookmarked: true } : {}),
+       userText: isAttachmentOnlyBootstrapPrompt(row.message.text) ? "" : row.message.text,
+       assistantText: resolveFinalAssistantTextForTurn(rows, index),
+     });
+@@ -184,7 +191,7 @@ export function markdownPlainText(
  }
  
  // The tooltip shows a few lines; bound parsing work for long messages and streaming responses.
@@ -203,7 +1103,7 @@ index 211eff3c..3870470d 100644
    markdown: string | null,
    options?: { escapeHtml?: boolean; singleTilde?: boolean },
  ) {
-@@ -208,7 +208,7 @@ function userMessagePreview(text: string) {
+@@ -208,7 +215,7 @@ function userMessagePreview(text: string) {
    let markdown = replaceComposerContextReferences(text, (reference) => hide(reference.label));
    for (const { source } of collectAssistantCitations(markdown))
      markdown = markdown.replace(source, () => hide(assistantCitationsToPlainText(source)));
@@ -212,7 +1112,7 @@ index 211eff3c..3870470d 100644
    const line = preview?.replace(/[\uE000-\uF8FF]/g, (token) => hidden.get(token) ?? token);
    return line ? line.slice(0, splitsSurrogatePair(line, 1_500) ? 1_499 : 1_500) : null;
  }
-@@ -221,6 +221,6 @@ export function resolveTimelineMinimapPreview(
+@@ -221,6 +228,6 @@ export function resolveTimelineMinimapPreview(
      : {
          ...item,
          userText: item.userText === null ? null : userMessagePreview(item.userText),
@@ -220,6 +1120,22 @@ index 211eff3c..3870470d 100644
 +        assistantText: markdownMessagePreview(item.assistantText),
        };
  }
+diff --git a/apps/web/src/components/chat/timelineRowContext.ts b/apps/web/src/components/chat/timelineRowContext.ts
+index bc3d103a..93de2771 100644
+--- a/apps/web/src/components/chat/timelineRowContext.ts
++++ b/apps/web/src/components/chat/timelineRowContext.ts
+@@ -124,6 +124,11 @@ export interface TimelineRowActivityState {
+   liveAnswerPreview: string | null;
+ }
+ 
++export const MessageBookmarks = createContext<{
++  ids: ReadonlySet<string>;
++  toggle: (id: string) => void;
++} | null>(null);
++
+ export const TimelineRowCtx = createContext<TimelineRowSharedState>(null!);
+ 
+ export const TimelineRowActivityCtx = createContext<TimelineRowActivityState>(null!);
 diff --git a/apps/web/src/components/chat/useComposerSend.ts b/apps/web/src/components/chat/useComposerSend.ts
 index 21e683b0..0b23d462 100644
 --- a/apps/web/src/components/chat/useComposerSend.ts
@@ -457,10 +1373,21 @@ index 86099e14..6d535f6a 100644
      />
    );
 diff --git a/apps/web/src/components/sidebar/SidebarThreadRow.tsx b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
-index fbbb9c99..315dde3a 100644
+index fbbb9c99..72564211 100644
 --- a/apps/web/src/components/sidebar/SidebarThreadRow.tsx
 +++ b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
-@@ -1,3 +1,7 @@
+@@ -1,3 +1,18 @@
++import {
++  derivePendingThreadRequests,
++  type ThreadPendingUserInput,
++} from "@t3tools/client-runtime/state/thread-requests";
++import {
++  buildPendingUserInputAnswers,
++  togglePendingUserInputOptionSelection,
++  type PendingUserInputDraftAnswer,
++} from "@t3tools/client-runtime/state/pending-user-input";
++import { useOrchestrationCommand } from "../../state/use-orchestration-command";
++import { Textarea } from "../ui/textarea";
 +import { turnChanges } from "@t3tools/client-runtime/state/thread-repositories";
 +import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 +import { useFormattingLocale } from "../../i18n/I18nProvider";
@@ -468,7 +1395,7 @@ index fbbb9c99..315dde3a 100644
  import { formatModelSlugName } from "@t3tools/shared/model";
  import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
  import { useAtomMount, useAtomValue } from "@effect/atom-react";
-@@ -34,15 +38,18 @@ import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environ
+@@ -34,15 +49,18 @@ import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environ
  import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
  import {
    AuthOrchestrationOperateScope,
@@ -487,10 +1414,11 @@ index fbbb9c99..315dde3a 100644
    AlarmClockIcon,
    AlarmClockOffIcon,
    BotIcon,
-@@ -52,7 +59,11 @@ import {
+@@ -52,7 +70,12 @@ import {
    CircleDashedIcon,
    CircleDotDashedIcon,
    ClockIcon,
++  ReplyIcon,
 +  EyeIcon,
 +  FileDiffIcon,
    GitBranchIcon,
@@ -499,13 +1427,14 @@ index fbbb9c99..315dde3a 100644
    PinIcon,
    PinOffIcon,
    TerminalIcon,
-@@ -136,7 +147,13 @@ import {
+@@ -136,7 +159,14 @@ import {
    ThreadSearchPullRequestNumber,
  } from "../ThreadStatusIndicators";
  import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
 -import { useThreadShell } from "../../state/entities";
 +import {
 +  useThreadShell,
++  useQuietThreadProjection,
 +  useThreadCheckpointSummaries,
 +  useThreadError,
 +  useThreadStatus,
@@ -514,7 +1443,7 @@ index fbbb9c99..315dde3a 100644
  import { ProjectFavicon } from "../ProjectFavicon";
  import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
  import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
-@@ -144,7 +161,8 @@ import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+@@ -144,7 +174,8 @@ import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
  import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
  import { shouldShowInstanceBadge, type ProviderInstanceEntry } from "../../providerInstances";
  import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
@@ -524,7 +1453,7 @@ index fbbb9c99..315dde3a 100644
  import { Kbd } from "../ui/kbd";
  import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
  import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-@@ -314,6 +332,168 @@ export function SidebarProviderStack(props: {
+@@ -314,7 +345,344 @@ export function SidebarProviderStack(props: {
    );
  }
  
@@ -552,9 +1481,182 @@ index fbbb9c99..315dde3a 100644
 +  }
 +}
 +
++function peekFileCount(count: number, gt: ReturnType<typeof useGT>) {
++  return count === 1 ? gt`1 file` : gt`${{ count }} files`;
++}
++
++function QuickAnswer({
++  thread,
++  request,
++}: {
++  thread: SidebarThreadSummary;
++  request: ThreadPendingUserInput;
++}) {
++  const gt = useGT();
++  const question = request.questions[0]!;
++  const [answer, setAnswer] = useState<PendingUserInputDraftAnswer>({});
++  const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
++  const send = useOrchestrationCommand(threadEnvironment.respondToUserInput, {
++    reportFailure: false,
++  });
++  const pending = useRef(false);
++  const selectedValues = new Set(answer.selectedOptionValues);
++  const answers = buildPendingUserInputAnswers(request.questions, { [question.id]: answer });
++  const ready =
++    answers !== null && Boolean(answer.selectedOptionValues?.length || answer.customAnswer?.trim());
++  const submit = async () => {
++    if (
++      !ready ||
++      !answers ||
++      pending.current ||
++      !readEnvironmentScope(thread.environmentId, AuthOrchestrationReadScope) ||
++      !readEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope)
++    )
++      return;
++    pending.current = true;
++    setState("sending");
++    try {
++      const result = await send({
++        environmentId: thread.environmentId,
++        input: { threadId: thread.id, requestId: request.requestId, answers },
++      });
++      if (result._tag === "Success") {
++        setState("sent");
++        return;
++      }
++    } catch {
++      // The popover owns the error so the current chat stays untouched.
++    }
++    pending.current = false;
++    setState("error");
++  };
++  if (state === "sent")
++    return (
++      <div role="status" className="flex items-center gap-2 py-3 text-success-foreground">
++        <CircleCheckIcon className="size-4" />
++        {gt`Answer sent`}
++      </div>
++    );
++  return (
++    <div className="flex flex-col gap-3 py-1">
++      <div className="truncate text-xs text-muted-foreground" dir="auto">
++        {thread.title}
++      </div>
++      <div className="text-base font-semibold leading-snug wrap-anywhere" dir="auto">
++        {question.question}
++      </div>
++      {question.options.length > 0 && (
++        <div className="flex flex-wrap gap-1.5">
++          {question.options.map((option) => {
++            const value = option.value ?? option.label;
++            const selected = selectedValues.has(value);
++            return (
++              <Button
++                key={value}
++                variant={selected ? "default" : "outline"}
++                size="xs-multiline"
++                className="max-w-full flex-col items-start text-start wrap-anywhere"
++                aria-pressed={selected}
++                disabled={state === "sending"}
++                onClick={() =>
++                  setAnswer(togglePendingUserInputOptionSelection(question, answer, value))
++                }
++              >
++                <span>
++                  {selected && <CheckIcon aria-hidden className="me-1 inline size-3" />}
++                  {option.label}
++                </span>
++                {option.description && (
++                  <span className="text-xs font-normal opacity-80">{option.description}</span>
++                )}
++              </Button>
++            );
++          })}
++        </div>
++      )}
++      {question.allowCustomAnswer !== false && (
++        <Textarea
++          rows={2}
++          size="sm"
++          aria-label={gt`Your answer`}
++          placeholder={gt`Your answer`}
++          value={answer.customAnswer ?? ""}
++          disabled={state === "sending"}
++          onChange={(e) => setAnswer({ customAnswer: e.target.value })}
++        />
++      )}
++      {state === "error" && (
++        <p
++          role="alert"
++          className="text-xs text-destructive-foreground"
++        >{gt`Couldn’t send your answer. Try again.`}</p>
++      )}
++      <Button
++        className="self-end"
++        size="sm"
++        disabled={!ready || state === "sending"}
++        onClick={() => void submit()}
++      >
++        {state === "sending" ? gt`Sending…` : gt`Send answer`}
++      </Button>
++    </div>
++  );
++}
++
++// The tooltip only offers a handoff. Editing happens in a stable, click-open popover.
++function PeekQuestion({ thread, onReply }: { thread: SidebarThreadSummary; onReply?: () => void }) {
++  const gt = useGT();
++  const ref = scopeThreadRef(thread.environmentId, thread.id);
++  const canRead = useEnvironmentScope(thread.environmentId, AuthOrchestrationReadScope);
++  const projection = useQuietThreadProjection(canRead ? ref : null)?.projection;
++  const status = useThreadStatus(canRead ? ref : null);
++  const pending =
++    projection?.thread.id === thread.id ? derivePendingThreadRequests(projection) : null;
++  const request =
++    pending?.userInputs.length === 1 && !pending.approvals.length ? pending.userInputs[0] : null;
++  if (
++    !canRead ||
++    status !== "live" ||
++    !request ||
++    request.responseCapability === "not_resumable" ||
++    request.questions.length !== 1 ||
++    request.questions[0]?.initialAnswer !== undefined ||
++    request.questions[0]?.options.some((option) => option.preview)
++  ) {
++    if (onReply) return null;
++    return (
++      <p className="py-2 text-sm text-muted-foreground">
++        {canRead && !projection && status !== "deleted"
++          ? gt`Loading question…`
++          : gt`Open the thread to review this request.`}
++      </p>
++    );
++  }
++  if (onReply)
++    return (
++      <Button size="xs" variant="outline" className="mt-2" onClick={onReply}>
++        <ReplyIcon aria-hidden />
++        {gt`Reply`}
++      </Button>
++    );
++  return (
++    <QuickAnswer
++      key={JSON.stringify([thread.environmentId, thread.id, request.requestId])}
++      thread={thread}
++      request={request}
++    />
++  );
++}
++
 +// Only mounted in the open preview. Reuse the same detail atoms as the timeline
 +// without mounting a visit tracker or subscribing each sidebar row to messages.
-+function ThreadPeek({ thread }: { thread: SidebarThreadSummary }) {
++function ThreadPeek({
++  thread,
++  onReply,
++}: {
++  thread: SidebarThreadSummary;
++  onReply: (() => void) | undefined;
++}) {
 +  const gt = useGT();
 +  const m = useMessages();
 +  const locale = useFormattingLocale();
@@ -660,12 +1762,13 @@ index fbbb9c99..315dde3a 100644
 +          {excerpt}
 +        </p>
 +      )}
++      {onReply && <PeekQuestion thread={thread} onReply={onReply} />}
 +      {totals?.count || startedAt || elapsed > 0 ? (
 +        <div className="mt-3 flex flex-wrap items-center gap-2 text-xs tabular-nums text-muted-foreground">
 +          {totals && totals.count > 0 ? (
 +            <>
 +              <FileDiffIcon aria-hidden className="size-3.5" />
-+              <span>{totals.count === 1 ? gt`1 file` : gt`${{ count: totals.count }} files`}</span>
++              <span>{peekFileCount(totals.count, gt)}</span>
 +              <span dir="ltr" className="text-success">
 +                +{totals.additions.toLocaleString(locale)}
 +              </span>
@@ -691,25 +1794,29 @@ index fbbb9c99..315dde3a 100644
 +}
 +
  function SidebarThreadTooltip({
++  onReply,
    thread,
    projectDisplayName,
-@@ -344,6 +524,7 @@ function SidebarThreadTooltip({
+   environmentLabel,
+@@ -343,7 +711,9 @@ function SidebarThreadTooltip({
+   } | null;
    terminalStatus: TerminalStatusIndicator | null;
    terminalProcessCount: number;
++  onReply?: (() => void) | undefined;
  }) {
 +  const canRead = useEnvironmentScope(thread.environmentId, AuthOrchestrationReadScope);
    const driverKind = providerEntry?.driverKind ?? null;
    const worktreePath = thread.worktreePath?.trim();
    const previousProviderNames = thread.providerInstanceHistory
-@@ -357,6 +538,7 @@ function SidebarThreadTooltip({
+@@ -357,6 +727,7 @@ function SidebarThreadTooltip({
        <ThreadHoverCard
          compact
          title={thread.title}
-+        preview={canRead ? <ThreadPeek thread={thread} /> : null}
++        preview={canRead ? <ThreadPeek thread={thread} onReply={onReply} /> : null}
          footer={
            supportsMultiplePullRequests && thread.pullRequests.length > 0 ? (
              <div className="border-t border-border/50 mt-0.5 pt-1.5 text-xs text-muted-foreground">
-@@ -456,6 +638,9 @@ function SidebarThreadTooltip({
+@@ -456,6 +827,9 @@ function SidebarThreadTooltip({
    );
  }
  
@@ -719,7 +1826,7 @@ index fbbb9c99..315dde3a 100644
  function SnoozeMenuButton(props: {
    open: boolean;
    onOpenChange: (open: boolean) => void;
-@@ -484,10 +669,10 @@ function SnoozeMenuButton(props: {
+@@ -484,10 +858,10 @@ function SnoozeMenuButton(props: {
                  onClick={(event) => event.stopPropagation()}
                  onDoubleClick={(event) => event.stopPropagation()}
                  className={cn(
@@ -732,7 +1839,7 @@ index fbbb9c99..315dde3a 100644
                  )}
                />
              }
-@@ -495,11 +680,7 @@ function SnoozeMenuButton(props: {
+@@ -495,11 +869,7 @@ function SnoozeMenuButton(props: {
          }
          label={onDismissWoke ? gt`Woke from snooze` : <T>Snooze thread</T>}
        >
@@ -745,7 +1852,7 @@ index fbbb9c99..315dde3a 100644
        </SharedTooltipTrigger>
        <MenuPopup side="bottom" align="end">
          {onDismissWoke ? (
-@@ -1073,6 +1254,8 @@ type SidebarThreadRowProps = {
+@@ -1073,6 +1443,8 @@ type SidebarThreadRowProps = {
    settlementSupported: boolean;
    snoozeSupported: boolean;
    pinningSupported: boolean;
@@ -754,33 +1861,66 @@ index fbbb9c99..315dde3a 100644
    multiplePullRequestsSupported: boolean;
    isPinned: boolean;
    sortable?: SortableThreadRowBag | undefined;
-@@ -1359,6 +1542,33 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1342,9 +1714,21 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+     : formatModelSlugName(thread.modelSelection.model);
+ 
+   const projectIconFallbacks = props.projectIconFallbacks ?? [];
++  const [peekFor, setPeekFor] = useState<string | null>(null);
++  const quickReply =
++    canOperateThread &&
++    thread.hasPendingUserInput &&
++    !thread.hasPendingApprovals &&
++    !props.preview &&
++    !thread.pendingBackgroundTasks.some((task) => task.needsUserAction);
++  const peekKey = JSON.stringify([threadKey, quickReply]);
++  const peekOpen = peekFor === peekKey;
++  const setPeekOpen = (open: boolean) => setPeekFor(open ? peekKey : null);
++  if (peekFor !== null && (!peekOpen || (!quickReply && !props.hasTouchPointer))) setPeekFor(null);
+   const detailsTooltip = (
+     <SidebarThreadTooltip
+       thread={checkoutThread}
++      onReply={quickReply ? () => setPeekOpen(true) : undefined}
+       projectDisplayName={props.project?.isScratch ? null : props.projectDisplayName}
+       environmentLabel={props.environmentLabel}
+       environmentMachine={props.environmentMachine}
+@@ -1359,6 +1743,44 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
      />
    );
  
-+  const touchPeek =
-+    props.hasTouchPointer &&
++  const peekControl =
++    (props.hasTouchPointer || quickReply) &&
 +    !props.preview &&
 +    !isRenaming &&
 +    !props.sortable?.isDragging &&
 +    props.sweepAction === null ? (
-+      <Popover>
++      <Popover open={peekOpen} onOpenChange={setPeekOpen}>
 +        <PopoverTrigger
-+          aria-label={gt`Preview thread`}
++          aria-label={quickReply ? gt`Quick reply` : gt`Preview thread`}
 +          render={<Button size="icon-xs" variant="ghost" className="shrink-0 self-center" />}
 +          onClick={(event) => event.stopPropagation()}
 +          onDoubleClick={(event) => event.stopPropagation()}
 +          onPointerDown={(event) => event.stopPropagation()}
 +        >
-+          <EyeIcon aria-hidden className="size-4" />
++          {quickReply ? (
++            <ReplyIcon aria-hidden className="size-4 text-warning-foreground" />
++          ) : (
++            <EyeIcon aria-hidden className="size-4" />
++          )}
 +        </PopoverTrigger>
 +        <PopoverPopup
-+          aria-label={gt`Thread preview`}
++          aria-label={quickReply ? gt`Quick reply` : gt`Thread preview`}
++          side={quickReply ? "right" : "bottom"}
++          width={quickReply ? "md" : "auto"}
++          onKeyDown={(e) => {
++            if (e.key !== "Escape") e.stopPropagation();
++          }}
++          onPointerDown={(e) => e.stopPropagation()}
++          onDoubleClick={(e) => e.stopPropagation()}
 +          align="end"
 +          padding="compact"
 +          onClick={(event) => event.stopPropagation()}
 +        >
-+          {detailsTooltip}
++          {quickReply ? <PeekQuestion thread={thread} /> : detailsTooltip}
 +        </PopoverPopup>
 +      </Popover>
 +    ) : null;
@@ -788,7 +1928,7 @@ index fbbb9c99..315dde3a 100644
    const threadPrefetch = useThreadIntentPrefetch(threadRef);
    // A preview's sample thread does not exist on the server, so hovering it fetches nothing.
    const intentPrefetch = props.preview ? NO_INTENT_PREFETCH : threadPrefetch;
-@@ -1473,7 +1683,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1473,7 +1895,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
    // Closing here, not just masking, keeps the menu from reopening when the button returns.
    if (snoozeMenuOpenRaw && !showSnoozeButton) setSnoozeMenuOpen(false);
    const snoozeMenuOpen = snoozeMenuOpenRaw && showSnoozeButton;
@@ -796,7 +1936,7 @@ index fbbb9c99..315dde3a 100644
    const jumpHintLabel = snoozeMenuOpen ? null : props.jumpLabel;
    const handlePrClick = (event: ReactMouseEvent<HTMLElement>, targetUrl?: string) => {
      const url = targetUrl ?? pr?.url ?? currentLinkedPr?.url;
-@@ -1702,6 +1911,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1702,6 +2123,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
    // The Pinned heading already says so, and there the glyph is only the unpin button, shown on hover
    // or focus. A pinned group still marks which of its members are pinned.
    const inPinnedSection = props.section === "pinned" && variant !== "outline";
@@ -804,7 +1944,7 @@ index fbbb9c99..315dde3a 100644
    const pinIndicator = showPin ? (
      props.pinningSupported && canOperateThread && !sortable?.isDragging ? (
        <SharedTooltipTrigger
-@@ -1711,8 +1921,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1711,8 +2133,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
              aria-label={gt`Unpin thread`}
              onClick={handleUnpinClick}
              className={cn(
@@ -818,7 +1958,7 @@ index fbbb9c99..315dde3a 100644
                  "opacity-0 group-any-hover/sidebar-row:opacity-100 focus-visible:opacity-100 any-pointer-coarse:opacity-100",
              )}
            />
-@@ -1741,6 +1955,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1741,6 +2167,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
      )
    ) : null;
  
@@ -830,7 +1970,7 @@ index fbbb9c99..315dde3a 100644
    const hostPressureIcon = (
      <SidebarThreadHostPressureIcon environmentId={thread.environmentId} threadId={thread.id} />
    );
-@@ -2102,6 +2321,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2102,6 +2533,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                  <XIcon className="size-3.5" />
                </SharedTooltipTrigger>
              ) : null}
@@ -838,7 +1978,7 @@ index fbbb9c99..315dde3a 100644
              {showSnoozeButton ? (
                <SnoozeMenuButton
                  open={snoozeMenuOpen}
-@@ -2121,7 +2341,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2121,7 +2553,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                      aria-label={gt`Settle thread`}
                      onClick={handleSettleClick}
                      onPointerDown={handleActionPointerDown}
@@ -847,7 +1987,7 @@ index fbbb9c99..315dde3a 100644
                    />
                  }
                  label={
-@@ -2130,7 +2350,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2130,7 +2562,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                    </>
                  }
                >
@@ -856,7 +1996,22 @@ index fbbb9c99..315dde3a 100644
                  <T>Settle</T>
                </SharedTooltipTrigger>
              ) : null}
-@@ -2321,12 +2541,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2264,7 +2696,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+       >
+         <ThreadHoverCardTrigger
+           card={detailsTooltip}
+-          disabled={isRenaming || snoozeMenuOpen || sortable?.isDragging || props.preview}
++          disabled={
++            (peekOpen && Boolean(peekControl)) ||
++            isRenaming ||
++            snoozeMenuOpen ||
++            sortable?.isDragging ||
++            props.preview
++          }
+           render={
+             <div
+               ref={rowRef}
+@@ -2321,12 +2759,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                      <T>Regenerating title</T>
                    </span>
                  ) : null}
@@ -867,11 +2022,11 @@ index fbbb9c99..315dde3a 100644
              }
              status={
                <>
-+                {touchPeek}
++                {peekControl}
                  {sortable?.isDragging
                    ? dragDestination
                    : renderStatusSlot(inboxTime, "h-[1.125rem]")}
-@@ -2416,7 +2637,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2416,7 +2855,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
      const hoverControlRenders =
        variantAction === "unsnooze"
          ? props.snoozeSupported
@@ -880,7 +2035,22 @@ index fbbb9c99..315dde3a 100644
      return (
        <li
          data-thread-item={threadKey}
-@@ -2530,7 +2751,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2462,7 +2901,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+         ) : null}
+         <ThreadHoverCardTrigger
+           card={detailsTooltip}
+-          disabled={isRenaming || snoozeMenuOpen || sortable?.isDragging || props.preview}
++          disabled={
++            (peekOpen && Boolean(peekControl)) ||
++            isRenaming ||
++            snoozeMenuOpen ||
++            sortable?.isDragging ||
++            props.preview
++          }
+           render={
+             <div
+               ref={rowRef}
+@@ -2530,7 +2975,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
              ) : multiline ? (
                titleLineItems
              ) : null}
@@ -889,15 +2059,15 @@ index fbbb9c99..315dde3a 100644
              {hostPressureIcon}
              {multiline || !shows("terminals") ? null : terminalStatusIcon}
              {multiline || !shows("issues") ? null : issueBadge}
-@@ -2539,6 +2760,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2539,6 +2984,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                  <T>Regenerating title</T>
                </span>
              ) : null}
-+            {touchPeek}
++            {peekControl}
              {sortable?.isDragging ? (
                dragDestination
              ) : (
-@@ -2554,10 +2776,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2554,10 +3000,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                    className={cn(
                      "inline-flex justify-end tabular-nums text-secondary-label transition-opacity",
                      hoverControlRenders && "group-any-hover/sidebar-row:opacity-0",
@@ -910,7 +2080,7 @@ index fbbb9c99..315dde3a 100644
                        "group-any-hover/sidebar-row:pointer-events-none group-any-hover/sidebar-row:absolute group-any-hover/sidebar-row:right-0",
                      // The open menu takes the row's hover, so it holds the label where hover put it.
                      snoozeMenuOpen && "pointer-events-none absolute right-0 opacity-0",
-@@ -2637,12 +2859,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2637,12 +3083,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                    <span
                      className={cn(
                        "pointer-events-none absolute inset-y-0 right-0 -mr-2 flex items-stretch self-stretch opacity-0 transition-opacity has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 group-any-hover/sidebar-row:pointer-events-auto group-any-hover/sidebar-row:opacity-100",
@@ -926,7 +2096,7 @@ index fbbb9c99..315dde3a 100644
                      {showSnoozeButton ? (
                        <SnoozeMenuButton
                          open={snoozeMenuOpen}
-@@ -2662,7 +2885,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2662,7 +3109,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                              aria-label={gt`Settle thread`}
                              onClick={handleSettleClick}
                              onPointerDown={handleActionPointerDown}
@@ -935,7 +2105,7 @@ index fbbb9c99..315dde3a 100644
                            />
                          }
                          label={
-@@ -2671,7 +2894,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2671,7 +3118,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                            </>
                          }
                        >
@@ -944,7 +2114,22 @@ index fbbb9c99..315dde3a 100644
                        </SharedTooltipTrigger>
                      ) : null}
                    </span>
-@@ -2755,10 +2978,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2704,7 +3151,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+     >
+       <ThreadHoverCardTrigger
+         card={detailsTooltip}
+-        disabled={isRenaming || snoozeMenuOpen || sortable?.isDragging || props.preview}
++        disabled={
++          (peekOpen && Boolean(peekControl)) ||
++          isRenaming ||
++          snoozeMenuOpen ||
++          sortable?.isDragging ||
++          props.preview
++        }
+         render={
+           <div
+             ref={rowRef}
+@@ -2755,10 +3208,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                {renderLine("top", topTokens.slice(0, leadingTopTokens))}
                {/* Left of the status slot, the pin would slide when hover swaps the
                    label for the wider row controls. */}
@@ -953,7 +2138,7 @@ index fbbb9c99..315dde3a 100644
                {hostPressureIcon}
                {renderLine("top", topTokens.slice(leadingTopTokens))}
              </div>
-+            {touchPeek}
++            {peekControl}
              {renderStatusSlot(
                statusInSlot && statusNode !== null ? (
                  statusNode
