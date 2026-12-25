@@ -1,3 +1,100 @@
+diff --git a/apps/web/src/classicIcons.tsx b/apps/web/src/classicIcons.tsx
+index d9685361..cebd88f8 100644
+--- a/apps/web/src/classicIcons.tsx
++++ b/apps/web/src/classicIcons.tsx
+@@ -886,12 +886,6 @@ export const PaletteIcon = /* @__PURE__ */ draw(
+     <circle cx="12" cy="6" r="1" fill="currentColor" stroke="none" />
+   </>,
+ );
+-export const PanelBottomIcon = /* @__PURE__ */ draw(
+-  "panel-bottom",
+-  <>
+-    <path d="M.75 8V3.75a2 2 0 0 1 2-2h10.5a2 2 0 0 1 2 2V8ZM.75 10.5h14.5v1.75a2 2 0 0 1-2 2H2.75a2 2 0 0 1-2-2Z" />
+-  </>,
+-);
+ export const PanelLeftIcon = /* @__PURE__ */ pierre("panel-left", IconSidebarLeft);
+ export const PanelLeftCloseIcon = /* @__PURE__ */ pierre("panel-left-close", IconArrowBarLeft);
+ export const PanelRightIcon = /* @__PURE__ */ pierre("panel-right", IconSidebarRight);
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index 1deea52e..0c815f1c 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -2345,7 +2345,6 @@ export default function ChatView(props: ChatViewProps) {
+     runShellCommandStable,
+     splitPanelTerminalStable,
+     splitPanelTerminalVerticalStable,
+-    toggleTerminalVisibilityStable,
+     shortcuts: terminalShortcuts,
+   } = useChatTerminalActions({
+     environmentId,
+@@ -4097,9 +4096,6 @@ export default function ChatView(props: ChatViewProps) {
+     />
+   ) : null;
+   const panelToggleControlProps = {
+-    terminalAvailable: activeProject !== null,
+-    terminalOpen: terminalUiState.terminalOpen,
+-    terminalShortcutLabel: shortcutLabelForCommand(keybindings, "terminal.toggle"),
+     threadPanelAvailable: !rightPanelMaximized,
+     threadPanelOpen,
+     threadPanelPresentation,
+@@ -4108,7 +4104,6 @@ export default function ChatView(props: ChatViewProps) {
+     rightPanelAvailable: activeProject !== null,
+     rightPanelOpen,
+     rightPanelShortcutLabel: shortcutLabelForCommand(keybindings, "rightPanel.toggle"),
+-    onToggleTerminal: toggleTerminalVisibilityStable,
+     onToggleThreadPanel: toggleThreadPanelStable,
+     onToggleRightPanel: toggleRightPanelStable,
+   } satisfies PanelLayoutControlsProps;
+diff --git a/apps/web/src/components/RightPanelTabs.tsx b/apps/web/src/components/RightPanelTabs.tsx
+index 24184ad7..e88248fb 100644
+--- a/apps/web/src/components/RightPanelTabs.tsx
++++ b/apps/web/src/components/RightPanelTabs.tsx
+@@ -136,8 +136,6 @@ export interface RightPanelTabsHandle {
+ 
+ export interface RightPanelTabsProps {
+   ref?: Ref<RightPanelTabsHandle>;
+-  /** The window's controls over this panel include the thread details toggle. */
+-  wideTitleBarControls?: boolean;
+   mode: PreviewPanelMode;
+   maximized?: boolean;
+   open?: boolean;
+@@ -1686,11 +1684,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+       <div
+         className={cn(
+           "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-1 pl-2",
+-          props.mode !== "inline" || props.layoutControls
+-            ? "pr-3"
+-            : props.wideTitleBarControls
+-              ? "pr-36"
+-              : "pr-28",
++          props.mode !== "inline" || props.layoutControls ? "pr-3" : "pr-28",
+           ownsDesktopTitleBar && "drag-region",
+           ownsDesktopTitleBar && "wco:pr-(--workspace-native-controls-inset)",
+           props.mode === "inline" && props.maximized && COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+@@ -1914,21 +1908,12 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+         </div>
+         {props.layoutControls}
+         {ownsDesktopTitleBar && !props.layoutControls ? (
+-          <span
+-            aria-hidden
+-            className={cn(
+-              "hidden shrink-0 wco:block",
+-              props.wideTitleBarControls ? "w-32" : "w-24",
+-            )}
+-          />
++          <span aria-hidden className="hidden w-24 shrink-0 wco:block" />
+         ) : null}
+         {ownsDesktopTitleBar ? (
+           <span
+             aria-hidden
+-            className={cn(
+-              "pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] [-webkit-app-region:no-drag]",
+-              props.wideTitleBarControls ? "w-36" : "w-28",
+-            )}
++            className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
+           />
+         ) : null}
+       </div>
 diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
 index 55496c19..187615c8 100644
 --- a/apps/web/src/components/Sidebar.tsx
@@ -88,6 +185,40 @@ index bef7d57a..53e2dfe3 100644
        <div
          className={cn(
            "grid text-xs text-muted-foreground",
+diff --git a/apps/web/src/components/chat/ChatHeader.tsx b/apps/web/src/components/chat/ChatHeader.tsx
+index 01ee615e..4604d70f 100644
+--- a/apps/web/src/components/chat/ChatHeader.tsx
++++ b/apps/web/src/components/chat/ChatHeader.tsx
+@@ -224,7 +224,7 @@ export const ChatHeader = memo(function ChatHeader({
+   };
+   return (
+     <div
+-      className={cn("flex min-w-0 flex-1 items-center gap-2 sm:gap-3", !rightPanelOpen && "pr-24")}
++      className={cn("flex min-w-0 flex-1 items-center gap-2 sm:gap-3", !rightPanelOpen && "pr-16")}
+       onContextMenu={handleHeaderContextMenu}
+     >
+       <WorkspaceBreadcrumb
+diff --git a/apps/web/src/components/chat/ChatRightPanel.tsx b/apps/web/src/components/chat/ChatRightPanel.tsx
+index 9ee75163..69da3a9d 100644
+--- a/apps/web/src/components/chat/ChatRightPanel.tsx
++++ b/apps/web/src/components/chat/ChatRightPanel.tsx
+@@ -32,15 +32,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
+     widthStorageKey,
+   });
+   if (!sheet) {
+-    return (
+-      <RightPanelTabs
+-        {...tabs}
+-        mode="inline"
+-        maximized={maximized}
+-        inlineSize={inlineSize}
+-        wideTitleBarControls
+-      />
+-    );
++    return <RightPanelTabs {...tabs} mode="inline" maximized={maximized} inlineSize={inlineSize} />;
+   }
+   return (
+     <RightPanelSheet
 diff --git a/apps/web/src/components/chat/ExpandedImageDialog.tsx b/apps/web/src/components/chat/ExpandedImageDialog.tsx
 index 86d36eb8..8e9d056d 100644
 --- a/apps/web/src/components/chat/ExpandedImageDialog.tsx
@@ -768,6 +899,99 @@ index cb212e16..b9f60179 100644
              />
            </TooltipScrollDismissArea>
          </TimelineRowActivityCtx>
+diff --git a/apps/web/src/components/chat/PanelLayoutControls.tsx b/apps/web/src/components/chat/PanelLayoutControls.tsx
+index c4335da5..53de51a5 100644
+--- a/apps/web/src/components/chat/PanelLayoutControls.tsx
++++ b/apps/web/src/components/chat/PanelLayoutControls.tsx
+@@ -1,10 +1,4 @@
+-import {
+-  PanelBottomIcon,
+-  PanelRightIcon,
+-  SquareMenuIcon,
+-  Maximize2Icon,
+-  Minimize2Icon,
+-} from "~/classicIcons";
++import { PanelRightIcon, SquareMenuIcon, Maximize2Icon, Minimize2Icon } from "~/classicIcons";
+ import { useGT } from "gt-react";
+ import { memo, type ReactNode, useRef } from "react";
+ 
+@@ -17,15 +11,10 @@ import { PopoverCreateHandle, PopoverTrigger } from "../ui/popover";
+ import { useMobileSidebarSheetMounted } from "../ui/sidebar";
+ import { Toggle } from "../ui/toggle";
+ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+-import { preloadThreadTerminalDrawer } from "../PersistentThreadTerminals";
+ 
+ export interface PanelLayoutControlsProps {
+   showThreadPanelControl?: boolean;
+-  showTerminalControl?: boolean;
+   showRightPanelControl?: boolean;
+-  terminalAvailable: boolean;
+-  terminalOpen: boolean;
+-  terminalShortcutLabel: string | null;
+   /** False while the panel covers the chat the details belong to. */
+   threadPanelAvailable?: boolean;
+   threadPanelOpen: boolean;
+@@ -36,18 +25,13 @@ export interface PanelLayoutControlsProps {
+   rightPanelOpen: boolean;
+   rightPanelShortcutLabel: string | null;
+   rightPanelUnavailableLabel?: string;
+-  onToggleTerminal: () => void;
+   onToggleThreadPanel: () => void;
+   onToggleRightPanel: () => void;
+ }
+ 
+ export const PanelLayoutControls = memo(function PanelLayoutControls({
+   showThreadPanelControl = true,
+-  showTerminalControl = true,
+   showRightPanelControl = true,
+-  terminalAvailable,
+-  terminalOpen,
+-  terminalShortcutLabel,
+   threadPanelAvailable = true,
+   threadPanelOpen,
+   threadPanelPresentation,
+@@ -57,7 +41,6 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
+   rightPanelOpen,
+   rightPanelShortcutLabel,
+   rightPanelUnavailableLabel,
+-  onToggleTerminal,
+   onToggleThreadPanel,
+   onToggleRightPanel,
+ }: PanelLayoutControlsProps) {
+@@ -101,33 +84,6 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
+       data-panel-layout-controls
+     >
+       {showThreadPanelControl ? threadPanelControl : null}
+-      {showTerminalControl ? (
+-        <SharedTooltipTrigger
+-          render={<span className="flex shrink-0" />}
+-          label={
+-            terminalAvailable
+-              ? terminalShortcutLabel
+-                ? gt`Toggle terminal drawer (${{ shortcut: terminalShortcutLabel }})`
+-                : gt`Toggle terminal drawer`
+-              : gt`Terminal drawer is unavailable`
+-          }
+-          side="bottom"
+-        >
+-          <Toggle
+-            className="shrink-0 [-webkit-app-region:no-drag]"
+-            pressed={terminalOpen}
+-            onPointerEnter={terminalAvailable ? preloadThreadTerminalDrawer : undefined}
+-            onFocus={terminalAvailable ? preloadThreadTerminalDrawer : undefined}
+-            onPressedChange={onToggleTerminal}
+-            aria-label={gt`Toggle terminal drawer`}
+-            variant="ghost"
+-            size="sm"
+-            disabled={!terminalAvailable}
+-          >
+-            <PanelBottomIcon className="size-4" />
+-          </Toggle>
+-        </SharedTooltipTrigger>
+-      ) : null}
+       {showRightPanelControl ? (
+         <SharedTooltipTrigger
+           render={<span className="flex shrink-0" />}
 diff --git a/apps/web/src/components/chat/QueuedRunsControl.tsx b/apps/web/src/components/chat/QueuedRunsControl.tsx
 index 9546a32b..6573aaf1 100644
 --- a/apps/web/src/components/chat/QueuedRunsControl.tsx
@@ -1136,6 +1360,25 @@ index bc3d103a..93de2771 100644
  export const TimelineRowCtx = createContext<TimelineRowSharedState>(null!);
  
  export const TimelineRowActivityCtx = createContext<TimelineRowActivityState>(null!);
+diff --git a/apps/web/src/components/chat/useChatTerminalActions.ts b/apps/web/src/components/chat/useChatTerminalActions.ts
+index ddcce329..988b0803 100644
+--- a/apps/web/src/components/chat/useChatTerminalActions.ts
++++ b/apps/web/src/components/chat/useChatTerminalActions.ts
+@@ -178,7 +178,6 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
+     }
+     setTerminalOpen(nextOpen);
+   };
+-  const toggleTerminalVisibilityStable = useStableCallback(toggleTerminalVisibility);
+   const splitTerminal = (direction: "horizontal" | "vertical" = "horizontal") => {
+     if (!activeThreadRef || hasReachedSplitLimit) return;
+     const launched = terminalActions.launchTerminal({
+@@ -479,6 +478,5 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
+     splitPanelTerminalStable,
+     splitPanelTerminalVerticalStable,
+     splitTerminalStable,
+-    toggleTerminalVisibilityStable,
+   };
+ }
 diff --git a/apps/web/src/components/chat/useComposerSend.ts b/apps/web/src/components/chat/useComposerSend.ts
 index 21e683b0..0b23d462 100644
 --- a/apps/web/src/components/chat/useComposerSend.ts
@@ -1156,6 +1399,54 @@ index 21e683b0..0b23d462 100644
        optimisticBlobPreviews.track(optimisticMessage);
      } else {
        optimisticBlobPreviews.release(optimisticMessage);
+diff --git a/apps/web/src/components/issue/IssuesPage.tsx b/apps/web/src/components/issue/IssuesPage.tsx
+index 34c3dc13..1fb5c81e 100644
+--- a/apps/web/src/components/issue/IssuesPage.tsx
++++ b/apps/web/src/components/issue/IssuesPage.tsx
+@@ -770,11 +770,7 @@ export function IssuesPage() {
+               data-workspace-titlebar-controls
+             >
+               <PanelLayoutControls
+-                showTerminalControl={false}
+                 showThreadPanelControl={false}
+-                terminalAvailable={false}
+-                terminalOpen={false}
+-                terminalShortcutLabel={null}
+                 threadPanelOpen={false}
+                 threadPanelPresentation="inline"
+                 threadPanelShortcutLabel={null}
+@@ -783,7 +779,6 @@ export function IssuesPage() {
+                 rightPanelOpen={rightPanelState.isOpen}
+                 rightPanelShortcutLabel={shortcutLabelForCommand(keybindings, "rightPanel.toggle")}
+                 rightPanelUnavailableLabel={gt`Select an issue first`}
+-                onToggleTerminal={() => undefined}
+                 onToggleRightPanel={toggleRightPanel}
+               />
+             </div>
+diff --git a/apps/web/src/components/pullRequest/PullRequestsPage.tsx b/apps/web/src/components/pullRequest/PullRequestsPage.tsx
+index d99cf063..ae953c2c 100644
+--- a/apps/web/src/components/pullRequest/PullRequestsPage.tsx
++++ b/apps/web/src/components/pullRequest/PullRequestsPage.tsx
+@@ -1325,11 +1325,7 @@ export function PullRequestsPage() {
+   );
+   const panelToggleControls = (
+     <PanelLayoutControls
+-      showTerminalControl={false}
+       showThreadPanelControl={false}
+-      terminalAvailable={false}
+-      terminalOpen={false}
+-      terminalShortcutLabel={null}
+       threadPanelOpen={false}
+       threadPanelPresentation="inline"
+       threadPanelShortcutLabel={null}
+@@ -1338,7 +1334,6 @@ export function PullRequestsPage() {
+       rightPanelOpen={rightPanelState.isOpen}
+       rightPanelShortcutLabel={shortcutLabelForCommand(keybindings, "rightPanel.toggle")}
+       rightPanelUnavailableLabel={gt`Select a pull request first`}
+-      onToggleTerminal={() => undefined}
+       onToggleRightPanel={toggleRightPanel}
+     />
+   );
 diff --git a/apps/web/src/components/settings/ProjectWorktreeLayoutSettings.tsx b/apps/web/src/components/settings/ProjectWorktreeLayoutSettings.tsx
 index dd23ea1f..5d6fd833 100644
 --- a/apps/web/src/components/settings/ProjectWorktreeLayoutSettings.tsx
