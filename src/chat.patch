@@ -1173,6 +1173,166 @@ index dd23ea1f..5d6fd833 100644
                {policyDenial !== undefined ? (
                  <Badge size="sm" variant="outline">
                    <T>Off</T>
+diff --git a/apps/web/src/components/settings/SettingsColumn.css b/apps/web/src/components/settings/SettingsColumn.css
+index d8b1c593..d058f3e1 100644
+--- a/apps/web/src/components/settings/SettingsColumn.css
++++ b/apps/web/src/components/settings/SettingsColumn.css
+@@ -11,17 +11,6 @@
+ }
+ 
+ /* The header and page share one column, including when a settings page requests more room. */
+-[data-settings-pane]:has([data-settings-split])
+-  [data-settings-pane-title]:has(> [data-settings-title-label]) {
+-  margin-inline-start: calc(1rem - var(--workspace-gutter));
+-  overflow: hidden;
+-  scrollbar-gutter: stable both-edges;
+-}
+-[data-settings-pane]:has([data-settings-split])
+-  [data-settings-pane-title]
+-  > [data-settings-title-label] {
+-  margin-inline-start: 0;
+-}
+ [data-settings-split]
+   [data-settings-steps]
+   :is([data-settings-slot], [data-settings-page-scroll])
+@@ -40,6 +29,29 @@
+ [data-settings-split] [data-settings-slot-row] > button:last-child {
+   margin-inline-end: -0.5rem;
+ }
++/* The overview is now the sidebar. Don't paint its outgoing copy over the detail. */
++[data-settings-split] [data-settings-step-ghost] > :has([data-settings-list-scroll]) {
++  display: none;
++}
++@media (prefers-reduced-motion: no-preference) {
++  [data-settings-categories] {
++    animation: settings-dock 220ms var(--ease-drawer);
++  }
++  [data-settings-categories] [data-settings-list-link] {
++    transition:
++      background-color 120ms ease-out,
++      color 120ms ease-out;
++  }
++}
++@keyframes settings-dock {
++  from {
++    opacity: 0;
++    transform: translateX(24px);
++  }
++}
++[data-settings-categories] [data-settings-list-link][aria-current="page"] > svg {
++  color: currentColor;
++}
+ [data-settings-categories] [data-settings-list-link][aria-current="page"] {
+   background: color-mix(in srgb, var(--foreground) 8%, transparent);
+   color: var(--foreground);
+diff --git a/apps/web/src/components/settings/SettingsColumn.tsx b/apps/web/src/components/settings/SettingsColumn.tsx
+index 3aaa615f..0dabb4e0 100644
+--- a/apps/web/src/components/settings/SettingsColumn.tsx
++++ b/apps/web/src/components/settings/SettingsColumn.tsx
+@@ -257,7 +257,11 @@ export function SettingsList({
+       >
+         <div className="mx-auto flex w-full max-w-2xl flex-col px-4 pt-2 pb-12">
+           {searching ? (
+-            <SettingsSearchResults query={query} resultsRef={resultsRef} />
++            <SettingsSearchResults
++              query={query}
++              resultsRef={resultsRef}
++              linksOnly={currentPage !== undefined}
++            />
+           ) : (
+             <SettingsHome currentPage={currentPage} />
+           )}
+@@ -294,6 +298,12 @@ function SettingsHome({ currentPage }: { currentPage: string | undefined }) {
+   const { scope } = useSettingsScope();
+   const openPage = useOpenSettingsPage();
+   const navigate = useNavigate();
++  const navRef = useRef<HTMLElement>(null);
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reveal the active category on direct links and after docking, without moving focus
++  useLayoutEffect(() => {
++    if (currentPage)
++      navRef.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
++  }, [currentPage]);
+   const mcpIssues = useAtomValue(mcpFailuresByEnvironmentAtom);
+   const groups = settingsNavGroups(
+     useHasSecretProvidersEnvironment(),
+@@ -338,7 +348,7 @@ function SettingsHome({ currentPage }: { currentPage: string | undefined }) {
+           />
+         );
+       })}
+-      <nav aria-label={gt`Settings pages`} className="flex flex-col">
++      <nav ref={navRef} aria-label={gt`Settings pages`} className="flex flex-col">
+         {groups.map((group) =>
+           group.paths.length > 0 ? (
+             <div key={group.heading} data-settings-list-group="">
+@@ -422,7 +432,9 @@ function SettingsLinkRow({
+ function SettingsSearchResults({
+   query,
+   resultsRef,
++  linksOnly,
+ }: {
++  linksOnly: boolean;
+   query: string;
+   resultsRef: RefObject<HTMLDivElement | null>;
+ }) {
+@@ -475,7 +487,7 @@ function SettingsSearchResults({
+                 <ChevronRightIcon aria-hidden />
+               </button>
+             </h2>
+-            <PageRows path={path} items={items} />
++            {linksOnly ? <ResultLinks items={items} /> : <PageRows path={path} items={items} />}
+           </section>
+         );
+       })}
+@@ -493,13 +505,11 @@ function PageRows({
+   items,
+ }: {
+   path: SettingsPath;
+-  items: ReadonlyArray<Pick<SettingsSearchItem, "id" | "targetId" | "title" | "to">>;
++  items: ReadonlyArray<SettingsSearchItem>;
+ }) {
+-  const m = useMessages();
+   const Page = ROW_PAGES[path];
+   const rootRef = useRef<HTMLDivElement>(null);
+   const styleRef = useRef<HTMLStyleElement>(null);
+-  const openPage = useOpenSettingsPage();
+   const hasPage = Page !== undefined;
+   const itemsKey = items.map((item) => `${item.id}:${item.targetId ?? ""}`).join(",");
+ 
+@@ -566,16 +576,24 @@ function PageRows({
+           </Suspense>
+         </div>
+       ) : null}
+-      {items.map((item) => (
+-        <div key={item.id} data-settings-list-fallback={item.id}>
+-          <SettingsLinkRow
+-            returnKey={`result:${item.id}`}
+-            title={m(item.title)}
+-            onOpen={() => openPage({ to: item.to, hash: item.targetId ?? item.id })}
+-            prefetch={item.to}
+-          />
+-        </div>
+-      ))}
++      <ResultLinks items={items} />
+     </div>
+   );
+ }
++
++// In the sidebar the real controls already live in the adjacent page. Opening
++// links instead avoids mounting duplicate forms, editors, and target IDs.
++function ResultLinks({ items }: { items: ReadonlyArray<SettingsSearchItem> }) {
++  const m = useMessages();
++  const openPage = useOpenSettingsPage();
++  return items.map((item) => (
++    <div key={item.id} data-settings-list-fallback={item.id}>
++      <SettingsLinkRow
++        returnKey={`result:${item.id}`}
++        title={m(item.title)}
++        onOpen={() => openPage({ to: item.to, hash: item.targetId ?? item.id })}
++        prefetch={item.to}
++      />
++    </div>
++  ));
++}
 diff --git a/apps/web/src/components/settings/WorktreesSettings.tsx b/apps/web/src/components/settings/WorktreesSettings.tsx
 index 5b984a60..3ed85d75 100644
 --- a/apps/web/src/components/settings/WorktreesSettings.tsx
@@ -2291,3 +2451,145 @@ index 33daf09b..d9b1cb29 100644
              variant === "code" && "max-w-120",
              variant === "path" &&
                "max-w-[min(30rem,var(--available-width))] data-open:pointer-events-auto",
+diff --git a/apps/web/src/routes/_chat.settings.tsx b/apps/web/src/routes/_chat.settings.tsx
+index d8e575a6..72d26ca5 100644
+--- a/apps/web/src/routes/_chat.settings.tsx
++++ b/apps/web/src/routes/_chat.settings.tsx
+@@ -23,8 +23,7 @@ import { ChevronLeftIcon, RotateCcwIcon, XIcon } from "~/classicIcons";
+ import { Button } from "../components/ui/button";
+ import { closeOpenPopups } from "../components/ui/open-popups";
+ import { SharedTooltipTrigger } from "../components/ui/shared-tooltip";
+-import { useSidebarVisibility } from "../components/ui/sidebar";
+-import { GeneralSettingsPanel, useSettingsRestore } from "../components/settings/SettingsPanels";
++import { useSettingsRestore } from "../components/settings/SettingsPanels";
+ 
+ import { getCommandPaletteOpener } from "../commandPaletteStore";
+ import { isElectron } from "../env";
+@@ -195,17 +194,18 @@ function SettingsContentLayout() {
+   // Kept here so a page opened from the results comes back to them.
+   const [query, setQuery] = useState("");
+   const paneRef = useRef<HTMLDivElement>(null);
+-  const [wide, setWide] = useState(false);
+-  // With both navigation columns visible, leave room for the full settings page.
+-  const splitMinWidth = useSidebarVisibility() ? 1280 : 1024;
++  // The pane already excludes the thread sidebar. Reserve 240px for navigation
++  // and at least 580px for controls, but keep the overview centered at any width.
++  const [fitsColumns, setFitsColumns] = useState(false);
++  const split = !isList && fitsColumns;
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- size follows the available pane after resizing the app sidebar
+   useLayoutEffect(() => {
+     const pane = paneRef.current;
+     if (!pane) return;
+-    const measure = () => setWide(pane.clientWidth >= splitMinWidth);
++    const measure = () => setFitsColumns(pane.clientWidth >= 820);
+     measure();
+     return observeResize(pane, measure);
+-  }, [splitMinWidth]);
++  }, []);
+   const searchInputRef = useRef<HTMLInputElement>(null);
+   const focusSearchOnListRef = useRef(false);
+   // History entries past this one were opened inside settings; Back and Esc step through them.
+@@ -259,7 +259,7 @@ function SettingsContentLayout() {
+     void navigate({ to: parentPath, hash: "", replace: true });
+   };
+   const focusSearch = () => {
+-    if (isList || wide) {
++    if (isList || split) {
+       searchInputRef.current?.focus();
+       searchInputRef.current?.select();
+       return;
+@@ -281,7 +281,7 @@ function SettingsContentLayout() {
+       ? 2
+       : 1;
+   // A provider's own step keeps the providers title; its first section names the provider.
+-  const showBack = !isList && (!wide || stepDepth > 1);
++  const backToOverview = split && stepDepth === 1;
+   const paneTitle = isList || !pageLabel ? m(SETTINGS_LABEL) : m(pageLabel);
+ 
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the search field once the list renders after a search shortcut on a page
+@@ -311,11 +311,11 @@ function SettingsContentLayout() {
+   // list out of settings. It observes after every other scope, so menus, dialogs and fields that
+   // use Esc keep it.
+   const onEscape = useEffectEvent(() => {
+-    if ((isList || wide) && query) {
++    if ((isList || split) && query) {
+       setQuery("");
+       return;
+     }
+-    if (showBack) {
++    if (!isList && !backToOverview) {
+       goBack();
+       return;
+     }
+@@ -392,15 +392,15 @@ function SettingsContentLayout() {
+       <FocusPaneOnStep key={stepKey} paneRef={paneRef} />
+       <WorkspacePageHeader electron={isElectron}>
+         <h1 data-settings-pane-title="" className="min-w-0 flex-1">
+-          {showBack ? (
++          {!isList ? (
+             <button
+               type="button"
+               data-settings-page-back=""
+               aria-label={gt`Back to ${{ page: backLabel }}`}
+-              onClick={goBack}
++              onClick={backToOverview ? () => void navigate({ to: "/settings", hash: "" }) : goBack}
+             >
+               <ChevronLeftIcon aria-hidden />
+-              <SettingsPaneTitle text={wide ? backLabel : paneTitle} />
++              <SettingsPaneTitle text={split ? backLabel : paneTitle} />
+             </button>
+           ) : (
+             <SettingsPaneTitle text={m(SETTINGS_LABEL)} />
+@@ -422,8 +422,8 @@ function SettingsContentLayout() {
+           <XIcon />
+         </SharedTooltipTrigger>
+       </WorkspacePageHeader>
+-      <div className="flex min-h-0 flex-1" data-settings-split={wide || undefined}>
+-        {wide ? (
++      <div className="flex min-h-0 flex-1" data-settings-split={split || undefined}>
++        {split ? (
+           <div
+             data-settings-categories=""
+             className="flex w-60 shrink-0 flex-col border-e border-border/60"
+@@ -432,25 +432,21 @@ function SettingsContentLayout() {
+               query={query}
+               onQueryChange={setQuery}
+               searchInputRef={searchInputRef}
+-              currentPage={
+-                isList ? "/settings/general" : stepDepth > 1 ? parentPath : normalizedPathname
+-              }
++              currentPage={stepDepth > 1 ? parentPath : normalizedPathname}
+             />
+           </div>
+         ) : null}
+         <SettingsStepFrame stepKey={stepKey} depth={stepDepth}>
+-          {isList && !wide ? (
++          {isList ? (
+             <SettingsList query={query} onQueryChange={setQuery} searchInputRef={searchInputRef} />
+           ) : (
+             <>
+               {/* The search field's place on the list: the page's own actions, if it has any. */}
+               <SettingsSlot>
+-                {wide ? (
+-                  <h2 className="me-auto min-w-0 truncate text-sm font-medium">
+-                    {isList ? m(settingsPageLabel("/settings/general") ?? "") : paneTitle}
+-                  </h2>
++                {split ? (
++                  <h2 className="me-auto min-w-0 truncate text-sm font-medium">{paneTitle}</h2>
+                 ) : null}
+-                {isList || normalizedPathname === "/settings/general" ? (
++                {normalizedPathname === "/settings/general" ? (
+                   <RestoreDeviceDefaultsButton
+                     onRestored={() => setRestoreSignal((value) => value + 1)}
+                   />
+@@ -460,8 +456,8 @@ function SettingsContentLayout() {
+                 key={`${contentScopeKey}:${restoreSignal}`}
+                 className="min-h-0 flex flex-1 flex-col"
+               >
+-                <SettingsScopeBoundary pathname={isList ? "/settings/general" : pathname}>
+-                  {isList ? <GeneralSettingsPanel /> : <Outlet />}
++                <SettingsScopeBoundary pathname={pathname}>
++                  <Outlet />
+                 </SettingsScopeBoundary>
+               </div>
+             </>
