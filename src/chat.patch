@@ -120,6 +120,1078 @@ index 1deea52e..eec545f8 100644
          >
            {rightPanelContent}
          </ChatRightPanel>
+diff --git a/apps/web/src/components/CommandPalette.tsx b/apps/web/src/components/CommandPalette.tsx
+index 6681c52e..4cc1a115 100644
+--- a/apps/web/src/components/CommandPalette.tsx
++++ b/apps/web/src/components/CommandPalette.tsx
+@@ -62,6 +62,11 @@ import {
+ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+ import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
+ import {
++  HistoryIcon,
++  ReplyIcon,
++  Columns2Icon,
++  LayersIcon,
++  ScanIcon,
+   AlarmClockIcon,
+   AppWindowIcon,
+   ArchiveIcon,
+@@ -91,6 +96,7 @@ import {
+   UserPlusIcon,
+   WorkflowIcon,
+ } from "~/classicIcons";
++import { useThreadToolOpener } from "./sidebar/threadToolCommands";
+ import { openThreadFind } from "./chat/threadFindStore";
+ import { preloadThreadPullRequestsPanel } from "./chat/rightPanelSurfacePreload";
+ import { dispatchPreviewAction } from "./preview/previewActionBus";
+@@ -2107,6 +2113,24 @@ function OpenCommandPaletteDialog(props: {
+     },
+   });
+ 
++  const openThreadTool = useThreadToolOpener((state) => state.open);
++  if (openThreadTool) {
++    for (const [mode, title, Icon, terms] of [
++      ["catch", gt`Catch up`, HistoryIcon, ["unread", "away", "activity"]],
++      ["queue", gt`Reply queue`, ReplyIcon, ["questions", "needs you"]],
++      ["compare", gt`Compare runs`, Columns2Icon, ["models", "worktrees", "blind review"]],
++      ["shared", gt`Shared edits`, LayersIcon, ["overlap", "conflicts", "worktrees"]],
++      ["demo", gt`Demo mode`, ScanIcon, ["record", "capture", "export video"]],
++    ] as const)
++      actionItems.push({
++        kind: "action",
++        value: "action:thread-tool:" + mode,
++        title,
++        searchTerms: [...terms],
++        icon: <Icon className={ITEM_ICON_CLASS} />,
++        run: async () => openThreadTool(mode),
++      });
++  }
+   // The sidebar's Snoozed and Settled sections, while they have threads.
+   const revealHistoryShelf = historyShelves.reveal;
+   if (revealHistoryShelf && historyShelves.snoozed > 0) {
+diff --git a/apps/web/src/components/DemoMode.tsx b/apps/web/src/components/DemoMode.tsx
+new file mode 100644
+index 00000000..cb058650
+--- /dev/null
++++ b/apps/web/src/components/DemoMode.tsx
+@@ -0,0 +1,547 @@
++import { useGT } from "gt-react";
++import { useEffect, useRef, useState } from "react";
++import {
++  CircleStopIcon,
++  DownloadIcon,
++  MonitorIcon,
++  MousePointerClick,
++  PauseIcon,
++  Play,
++  RotateCcw,
++  ShieldCheckIcon,
++  UploadIcon,
++} from "~/classicIcons";
++import { isElectron } from "~/env";
++import { Button } from "./ui/button";
++import { Switch } from "./ui/switch";
++import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
++import {
++  seekDemo,
++  paintFilmstrip,
++  fullDemoCrop,
++  paintDemo,
++  type DemoCrop,
++  type DemoClick,
++  type DemoSource,
++} from "./DemoModeCanvas";
++import { demoMediaType, playDemo, releaseSource } from "./DemoModeCapture";
++
++const secondsLabel = (seconds: number) => Number(seconds.toFixed(1)) + "s";
++
++export function DemoMode() {
++  const gt = useGT();
++  const demoFormats = [
++    { width: 1280, height: 720, fps: 30, label: gt`720p · 30 fps` },
++    { width: 1920, height: 1080, fps: 30, label: gt`1080p · 30 fps` },
++    { width: 1920, height: 1080, fps: 60, label: gt`1080p · 60 fps` },
++  ];
++  const canvas = useRef<HTMLCanvasElement>(null);
++  const input = useRef<HTMLInputElement>(null);
++  const cancel = useRef<(() => void) | null>(null);
++  const [source, setSource] = useState<DemoSource>("settings");
++  const [format, setFormat] = useState(0);
++  const profile = demoFormats[format]!;
++  const [crop, setCrop] = useState<DemoCrop>(fullDemoCrop);
++  const [offset, setOffset] = useState(0);
++  const [time, setTime] = useState(0);
++  const [marks, setMarks] = useState<readonly DemoClick[]>([]);
++  const [highlights, setHighlights] = useState(true);
++  const [mode, setMode] = useState<"idle" | "loading" | "playing" | "recording">("idle");
++  const [clip, setClip] = useState<{ url: string; extension: string; fromCapture: boolean } | null>(
++    null,
++  );
++  const [error, setError] = useState("");
++  const [mediaType] = useState(demoMediaType);
++  const busy = mode !== "idle";
++  const video = typeof source === "string" ? null : source;
++  const live = Boolean(video?.srcObject);
++  const maxTime = video && Number.isFinite(video.duration) ? video.duration : 10;
++  const duration = Math.min(10, maxTime - offset);
++  const renderFailure = gt`Recording stopped. Keep this window visible and try 720p.`;
++  const loadFailure = gt`Couldn’t open this recording. Choose an MP4 or WebM file.`;
++  const stop = () => {
++    cancel.current?.();
++    cancel.current = null;
++    setMode("idle");
++  };
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the component owns its media streams and preview URLs while the dialog is open
++  useEffect(
++    () => () => {
++      cancel.current?.();
++      releaseSource(source);
++    },
++    [source],
++  );
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- release the encoded clip on replacement or dialog close
++  useEffect(
++    () => () => {
++      if (clip) URL.revokeObjectURL(clip.url);
++    },
++    [clip],
++  );
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sync a paused canvas with the scrubber and media element after seeking
++  useEffect(() => {
++    const target = canvas.current;
++    if (!target || busy || clip) return;
++    if (target.width !== profile.width) target.width = profile.width;
++    if (target.height !== profile.height) target.height = profile.height;
++    const paint = () => paintDemo(target, source, crop, time, highlights, marks);
++    if (video) {
++      video.addEventListener("seeked", paint);
++      seekDemo(video, time + offset);
++    }
++    paint();
++    return () => video?.removeEventListener("seeked", paint);
++  }, [
++    busy,
++    clip,
++    video,
++    source,
++    time,
++    offset,
++    crop,
++    highlights,
++    marks,
++    profile.width,
++    profile.height,
++  ]);
++  const choose = (next: DemoSource) => {
++    stop();
++    setClip(null);
++    setError("");
++    setOffset(0);
++    setCrop(fullDemoCrop);
++    setMarks([]);
++    setTime(0);
++    setSource(next);
++  };
++  const load = async (file: File | null) => {
++    const next = document.createElement("video");
++    next.muted = true;
++    next.playsInline = true;
++    let abandoned = false;
++    const abandon = () => {
++      abandoned = true;
++      releaseSource(next);
++    };
++    cancel.current = abandon;
++    setError("");
++    setMode("loading");
++    try {
++      if (file) next.src = URL.createObjectURL(file);
++      else {
++        const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
++        if (abandoned || document.hidden) {
++          stream.getTracks().forEach((track) => track.stop());
++          if (!abandoned) stop();
++          return;
++        }
++        next.srcObject = stream;
++      }
++      await next.play();
++      next.pause();
++      if (abandoned) return;
++      cancel.current = null;
++      choose(next);
++    } catch {
++      if (abandoned) return;
++      abandon();
++      cancel.current = null;
++      setMode("idle");
++      setError(
++        file ? loadFailure : gt`Window sharing didn’t start. Choose a window or import a video.`,
++      );
++    }
++  };
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stop screen sharing when the browser ends the grant or the user leaves the tab
++  useEffect(() => {
++    const track =
++      typeof MediaStream !== "undefined" && video?.srcObject instanceof MediaStream
++        ? video.srcObject.getVideoTracks()[0]
++        : null;
++    if (!track) return;
++    const exit = () => {
++      cancel.current?.();
++      cancel.current = null;
++      setMode("idle");
++      setSource("settings");
++      setTime(0);
++      setCrop(fullDemoCrop);
++    };
++    const hidden = () => {
++      if (document.hidden) exit();
++    };
++    track.addEventListener("ended", exit);
++    document.addEventListener("visibilitychange", hidden);
++    return () => {
++      track.removeEventListener("ended", exit);
++      document.removeEventListener("visibilitychange", hidden);
++    };
++  }, [video]);
++  const run = (record: boolean) => {
++    const target = canvas.current;
++    if (!target || busy || clip || document.hidden || (record && !mediaType)) return;
++    const from = record || time >= duration - 0.05 ? 0 : time;
++    setTime(from);
++    setError("");
++    setMode(record ? "recording" : "playing");
++    cancel.current = playDemo({
++      canvas: target,
++      source,
++      crop,
++      marks,
++      highlights,
++      offset,
++      duration,
++      from,
++      fps: profile.fps,
++      mimeType: record ? mediaType : null,
++      onProgress: setTime,
++      onError: () => {
++        if (live) choose("settings");
++        else stop();
++        setError(renderFailure);
++      },
++      onFinish: (data) => {
++        cancel.current = null;
++        setTime(duration);
++        setMode("idle");
++        if (data) {
++          if (live) setSource("settings");
++          setClip({
++            url: URL.createObjectURL(data),
++            fromCapture: !!video,
++            extension: data.type.startsWith("video/mp4") ? "mp4" : "webm",
++          });
++        }
++      },
++    });
++  };
++  const cropLabels = { left: gt`Left`, right: gt`Right`, top: gt`Top`, bottom: gt`Bottom` };
++
++  return (
++    <div className="flex flex-col gap-3 text-sm">
++      {clip ? (
++        <div className="flex items-center justify-between">
++          <span className="text-sm font-medium">{gt`Clip preview`}</span>
++          <span className="text-xs text-muted-foreground">{profile.label}</span>
++        </div>
++      ) : (
++        <div className="flex flex-wrap items-center justify-between gap-2">
++          <div className="flex flex-wrap items-center gap-1">
++            <Button
++              size="sm"
++              disabled={busy}
++              variant={source === "settings" ? "secondary" : "ghost-muted"}
++              aria-pressed={source === "settings"}
++              onClick={() => choose("settings")}
++            >{gt`Settings`}</Button>
++            <Button
++              size="sm"
++              disabled={busy}
++              variant={source === "threads" ? "secondary" : "ghost-muted"}
++              aria-pressed={source === "threads"}
++              onClick={() => choose("threads")}
++            >{gt`Threads`}</Button>
++            <Button
++              size="sm"
++              variant={video && !live ? "secondary" : "ghost-muted"}
++              disabled={busy || live}
++              onClick={() => input.current?.click()}
++            >
++              <UploadIcon />
++              {gt`Import video`}
++            </Button>
++            <input
++              type="file"
++              ref={input}
++              hidden
++              accept="video/*"
++              aria-label={gt`Import recording`}
++              onChange={(e) => {
++                const file = e.currentTarget.files?.[0];
++                e.currentTarget.value = "";
++                if (file) void load(file);
++              }}
++            />
++            {!isElectron && typeof navigator.mediaDevices?.getDisplayMedia === "function" && (
++              <Button
++                variant="ghost-muted"
++                size="sm"
++                disabled={busy}
++                onClick={() => (live ? choose("settings") : void load(null))}
++              >
++                <MonitorIcon />
++                {live ? gt`Stop sharing` : gt`Share window`}
++              </Button>
++            )}
++          </div>
++          <Select
++            items={demoFormats.map((f, index) => ({ label: f.label, value: index }))}
++            value={format}
++            disabled={busy}
++            onValueChange={(next) => {
++              if (next !== null) setFormat(next);
++            }}
++          >
++            <SelectTrigger size="sm" variant="ghost" aria-label={gt`Export quality`}>
++              <SelectValue />
++            </SelectTrigger>
++            <SelectPopup align="end">
++              <>
++                {demoFormats.map((f, index) => (
++                  <SelectItem key={f.label} value={index}>
++                    {f.label}
++                  </SelectItem>
++                ))}
++              </>
++            </SelectPopup>
++          </Select>
++        </div>
++      )}
++      <div className="relative mx-auto w-full max-w-[min(100%,76vh)] overflow-hidden rounded-xl border border-border bg-black">
++        <canvas
++          aria-label={gt`Demo preview`}
++          hidden={!!clip}
++          ref={canvas}
++          className="aspect-video w-full"
++          onPointerDown={(e) => {
++            if (!video || live || !highlights || busy) return;
++            const box = e.currentTarget.getBoundingClientRect();
++            setMarks((items) => [
++              ...items,
++              {
++                time,
++                x: ((e.clientX - box.left) / box.width) * 1280,
++                y: ((e.clientY - box.top) / box.height) * 720,
++              },
++            ]);
++          }}
++        />
++        {clip && (
++          <video
++            aria-label={gt`Recorded clip`}
++            controls
++            playsInline
++            muted
++            className="block w-full"
++            src={clip.url}
++          />
++        )}
++        {mode === "recording" && (
++          <div className="absolute end-3 top-3 rounded-full bg-black/80 px-3 py-1 text-xs text-white tabular-nums">
++            {gt`Recording`} · {secondsLabel(time)}
++          </div>
++        )}
++      </div>
++      {!clip && (
++        <>
++          <div className="flex items-center gap-3">
++            {!live && (
++              <Button
++                size="icon-sm"
++                variant="ghost"
++                disabled={busy && mode !== "playing"}
++                aria-label={mode === "playing" ? gt`Pause preview` : gt`Play preview`}
++                onClick={() => (mode === "playing" ? stop() : run(false))}
++              >
++                {mode === "playing" ? <PauseIcon /> : <Play />}
++              </Button>
++            )}
++            <span className="min-w-16 text-xs tabular-nums">
++              {secondsLabel(time)} / {secondsLabel(duration)}
++            </span>
++            <div className="relative min-w-0 flex-1 rounded-md has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-ring">
++              {typeof source === "string" && (
++                <canvas
++                  aria-hidden
++                  width={1618}
++                  height={90}
++                  className="block h-10 w-full rounded-md"
++                  ref={(node) => {
++                    if (node) paintFilmstrip(node, source);
++                  }}
++                />
++              )}
++              {!video && (
++                <div
++                  aria-hidden
++                  style={{ left: (time / duration) * 100 + "%" }}
++                  className="pointer-events-none absolute -inset-y-0.5 w-0.5 rounded-full bg-success"
++                />
++              )}
++              <input
++                className={
++                  video
++                    ? "block w-full accent-foreground"
++                    : "absolute inset-0 size-full cursor-ew-resize opacity-0"
++                }
++                type="range"
++                aria-label={gt`Preview position`}
++                min={0}
++                max={duration}
++                step={0.01}
++                value={time}
++                disabled={busy || live}
++                onChange={(e) => setTime(e.currentTarget.valueAsNumber)}
++              />
++            </div>
++          </div>
++          {video && (
++            <div className="flex flex-col gap-2 rounded-xl bg-muted/40 p-3">
++              <div className="flex flex-wrap items-center justify-between gap-1">
++                <span>{gt`Crop video`}</span>
++                <div className="flex gap-1">
++                  <Button
++                    size="xs"
++                    variant="ghost-muted"
++                    disabled={busy}
++                    onClick={() => {
++                      setCrop({ ...fullDemoCrop, left: 22 });
++                      setMarks([]);
++                    }}
++                  >{gt`Crop left 22%`}</Button>
++                  <Button
++                    size="xs"
++                    variant="ghost-muted"
++                    disabled={busy}
++                    onClick={() => {
++                      setCrop(fullDemoCrop);
++                      setMarks([]);
++                    }}
++                  >
++                    <RotateCcw />
++                    {gt`Reset crop`}
++                  </Button>
++                </div>
++              </div>
++              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
++                {(["left", "right", "top", "bottom"] as const).map((edge) => {
++                  const opposite = {
++                    left: crop.right,
++                    right: crop.left,
++                    top: crop.bottom,
++                    bottom: crop.top,
++                  }[edge];
++                  return (
++                    <label
++                      key={edge}
++                      className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground"
++                    >
++                      {cropLabels[edge]} · {crop[edge]}%
++                      <input
++                        className="min-w-0 accent-foreground"
++                        type="range"
++                        min={0}
++                        max={90 - opposite}
++                        value={crop[edge]}
++                        disabled={busy}
++                        onChange={(e) => {
++                          setCrop({ ...crop, [edge]: e.currentTarget.valueAsNumber });
++                          setMarks([]);
++                        }}
++                      />
++                    </label>
++                  );
++                })}
++              </div>
++              {maxTime > 10 && (
++                <label className="flex items-center gap-2 text-xs text-muted-foreground">
++                  {gt`Start at`} {secondsLabel(offset)}
++                  <input
++                    type="range"
++                    className="min-w-0 flex-1 accent-foreground"
++                    min={0}
++                    max={maxTime - 10}
++                    step={0.1}
++                    disabled={busy}
++                    value={offset}
++                    onChange={(e) => {
++                      setOffset(e.currentTarget.valueAsNumber);
++                      setTime(0);
++                      setMarks([]);
++                    }}
++                  />
++                </label>
++              )}
++              {highlights && !live && (
++                <div className="flex items-center justify-between gap-1 text-xs text-muted-foreground">
++                  {gt`Tap the preview to mark a click.`}
++                  <Button
++                    size="xs"
++                    variant="ghost-muted"
++                    disabled={busy || !marks.length}
++                    onClick={() => setMarks([])}
++                  >{gt`Clear clicks`}</Button>
++                </div>
++              )}
++            </div>
++          )}
++        </>
++      )}
++      <div className="flex flex-wrap items-center justify-between gap-3">
++        <div className="flex flex-wrap items-center gap-4">
++          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
++            <ShieldCheckIcon className="size-4" />
++            {video || clip?.fromCapture
++              ? gt`Review private details before export.`
++              : gt`Sample data only`}
++          </span>
++          {!clip && !live && (
++            <label className="flex items-center gap-2 text-xs">
++              <MousePointerClick className="size-4" />
++              {gt`Click highlights`}
++              <Switch
++                size="sm"
++                checked={highlights}
++                disabled={busy}
++                onCheckedChange={setHighlights}
++              />
++            </label>
++          )}
++        </div>
++        {clip ? (
++          <div className="flex items-center gap-2">
++            <Button
++              variant="ghost"
++              onClick={() => {
++                setTime(0);
++                setClip(null);
++              }}
++            >{gt`Back to editing`}</Button>
++            <Button
++              onClick={() => {
++                const link = document.createElement("a");
++                link.href = clip.url;
++                link.download = "Fluid-Motion." + clip.extension;
++                link.click();
++              }}
++            >
++              <DownloadIcon />
++              {clip.extension === "mp4" ? gt`Export MP4` : gt`Export WebM`}
++            </Button>
++          </div>
++        ) : mode === "recording" || mode === "loading" ? (
++          <Button variant="outline" onClick={() => (live ? choose("settings") : stop())}>
++            <CircleStopIcon />
++            {gt`Cancel`}
++          </Button>
++        ) : (
++          <Button disabled={!mediaType || busy} onClick={() => run(true)}>
++            {gt`Record`} {secondsLabel(duration)}
++          </Button>
++        )}
++      </div>
++      {(!mediaType || error) && (
++        <p className="text-sm text-destructive-foreground" role="alert">
++          {error || gt`This browser can’t record video. Try the desktop app.`}
++        </p>
++      )}
++      <p className="text-xs text-muted-foreground">
++        {video || clip?.fromCapture
++          ? gt`Only the selected area is recorded. Private details aren’t redacted. Audio is off.`
++          : gt`Preview a ten-second sample, or import a recording to crop your own work. Clips stay on this device.`}
++      </p>
++    </div>
++  );
++}
+diff --git a/apps/web/src/components/DemoModeCanvas.ts b/apps/web/src/components/DemoModeCanvas.ts
+new file mode 100644
+index 00000000..bb126b9c
+--- /dev/null
++++ b/apps/web/src/components/DemoModeCanvas.ts
+@@ -0,0 +1,299 @@
++// The sample is drawn from scratch: no DOM snapshots, workspace text, or credentials.
++export type DemoSource = "settings" | "threads" | HTMLVideoElement;
++export type DemoCrop = { left: number; right: number; top: number; bottom: number };
++export type DemoClick = { x: number; y: number; time: number };
++export const fullDemoCrop: DemoCrop = { left: 0, right: 0, top: 0, bottom: 0 };
++
++const samplePalette = ["#789af5", "#de4d99", "#68ae89", "#398fd3", "#ea844e", "#9467eb"];
++const settings = [
++  "General",
++  "Appearance",
++  "Chat",
++  "Diffs & pull requests",
++  "Keybindings",
++  "Voice",
++  "SnapShots",
++  "Providers",
++  "Tools",
++];
++const threads = [
++  "Custom Frontend",
++  "Release notes",
++  "Test the importer",
++  "Settings sidebar",
++  "Launch video",
++];
++const threadRows = [
++  ["Working", "Aligning the sidebar controls."],
++  ["Needs your input", "Who should read the release notes?"],
++  ["Waiting", "Watching the next CI run."],
++  ["Ready", "The list stays beside the selected page."],
++  ["Ready", "The demo is ready to share."],
++] as const;
++const times = [1.3, 3.6, 5.2, 6.9, 8.5];
++const age = (t: number) => Math.min(1, Math.max(t, 0));
++function sample(
++  ctx: CanvasRenderingContext2D,
++  source: "settings" | "threads",
++  time: number,
++  highlights: boolean,
++) {
++  const isSettings = source === "settings";
++  const seq = isSettings ? [1, 2, 4, 3, 1] : [0, 1, 2, 4, 3];
++  const entries = isSettings ? settings : threads;
++  const step = times.findLastIndex((at) => at <= time);
++  const selected = seq[step] ?? -1;
++  const since = time - (times[step] ?? 0);
++  const transition = step < 0 ? 0 : 1 - (1 - age(since / 0.31)) ** 3;
++  const dock = step < 0 ? 0 : step === 0 ? transition : 1;
++  function box(x: number, y: number, w: number, h: number, fill: string, r = 9) {
++    ctx.fillStyle = fill;
++    ctx.beginPath();
++    ctx.roundRect(x, y, w, h, r);
++    ctx.fill();
++  }
++  function text(value: string, x: number, y: number, size = 21, color = "#eeeef0", weight = 500) {
++    ctx.font = weight + " " + size + "px system-ui, sans-serif";
++    ctx.fillStyle = color;
++    ctx.fillText(value, x, y);
++  }
++  function circle(x: number, y: number, radius: number, color: string | CanvasGradient) {
++    ctx.beginPath();
++    ctx.arc(x, y, radius, 0, Math.PI * 2);
++    ctx.fillStyle = color;
++    ctx.fill();
++  }
++  const gradient = ctx.createLinearGradient(0, 0, 1280, 720);
++  gradient.addColorStop(0, "#60263d");
++  gradient.addColorStop(0.45, "#1c132e");
++  gradient.addColorStop(1, "#124456");
++  ctx.fillStyle = gradient;
++  ctx.fillRect(0, 0, 1280, 720);
++  for (let i = 0; i < 19; i++) {
++    ctx.beginPath();
++    ctx.moveTo(0, 145 + i * 9);
++    ctx.bezierCurveTo(435, -33 + i * 7, 836, 855 - i * 8, 1280, 399 + i * 10);
++    ctx.strokeStyle = "#ffdcf644";
++    ctx.stroke();
++  }
++  box(92, 57, 1096, 606, "#ffffff33", 22);
++  box(94, 59, 1092, 602, "#070709", 21);
++  text(isSettings ? "Settings" : "Threads", 137, 114, 23);
++  text("×", 1128, 116, 26, "#aaaaae");
++  const rowY = (n: number) => 234 + n * (isSettings ? 45 : 77);
++  const x = 385 - 267 * dock;
++  const w = 510 - 234 * dock;
++  box(x, 147, w, 44, "#171719");
++  text("Search", x + 19, 176, 19, "#92929c", 400);
++  for (const [i, entry] of entries.entries()) {
++    const y = rowY(i);
++    if (i === selected) box(x, y - 20, w, isSettings ? 40 : 66, "#29292d");
++    if (!isSettings && i === 0) {
++      for (let petal = 0; petal < 6; petal++) {
++        const angle = (petal * Math.PI) / 3 + time;
++        circle(
++          x + 23 + 6 * Math.cos(angle),
++          y + 6 * Math.sin(angle),
++          5,
++          ["#ffd677", "#ffb155", "#e55549", "#fe447e", "#ff73b3", "#ff8856"][petal]!,
++        );
++      }
++    } else
++      circle(
++        x + 23,
++        y,
++        isSettings ? 5 : 8,
++        isSettings ? "#94949d" : i === 1 ? "#f6c37e" : i === 2 ? "#80ccfa" : "#7be6bd",
++      );
++    text(entry, x + 47, y + 7, 19, i === selected ? "#ffffff" : "#d0d0d7");
++    if (!isSettings) text(threadRows[i]![0], x + 47, y + 31, 16, "#a4a4ad", 400);
++    if (dock < 1) text("›", x + w - 24, y + 7, 22, "#888891");
++  }
++  if (selected >= 0) {
++    ctx.save();
++    ctx.globalAlpha = transition;
++    ctx.translate(446 + 22 * (1 - transition), 0);
++    box(-28, 146, 1, 480, "#27272c", 0);
++    text(entries[selected]!, 0, 179, 24);
++    if (!isSettings) {
++      const [state, reply] = threadRows[selected]!;
++      text(state, 0, 260, 20, "#87edc7");
++      text(reply, 0, 318, 26);
++      if (selected === 1) {
++        box(0, 373, 197, 54, "#23433b");
++        text("Developers", 32, 407, 20, "#86e6c6");
++        box(210, 373, 190, 54, "#252529");
++        text("Everyone", 247, 407, 20);
++      }
++      box(0, 535, 690, 78, "#161619", 18);
++      text("Ask anything…", 23, 581, 21, "#9e9ea5", 400);
++    } else if (selected === 1) {
++      text("Color scheme", 0, 225, 17, "#a9a9af");
++      for (const [i, label] of ["System", "Light", "Dark"].entries()) {
++        const left = i * 238;
++        box(left, 249, 222, 111, i === 2 ? "#98aec6" : "#343438", 13);
++        box(left + 2, 251, 218, 107, "#121215", 12);
++        box(left + 11, 262, 200, 46, i === 2 ? "#08080a" : "#ededf0", 6);
++        if (i === 0) box(left + 111, 262, 100, 46, "#08080a", 4);
++        text(label, left + 15, 338, 18);
++      }
++      text("Themes", 0, 405, 17, "#a9a9af");
++      for (const [i, name] of [
++        "Fluid Motion",
++        "T3 Chat",
++        "Grove",
++        "Ocean",
++        "Ember",
++        "Iris",
++      ].entries()) {
++        const left = (i % 3) * 238,
++          y = 425 + Math.floor(i / 3) * 103;
++        box(left, y, 222, 92, i === 0 ? "#232534" : "#161617", 11);
++        const shade = ctx.createLinearGradient(left + 90, y + 9, left + 126, y + 58);
++        shade.addColorStop(0, "#f2f6ff");
++        shade.addColorStop(0.52, samplePalette[i]!);
++        shade.addColorStop(1, "#0d1231");
++        circle(left + 91, y + 33, 22, shade);
++        circle(left + 134, y + 33, 22, shade);
++        text(name, left + 12, y + 79, 16);
++        if (!i) text("✓", 187, y + 80, 19);
++      }
++    } else {
++      const labels =
++        selected === 2
++          ? [
++              "Rich text composer",
++              "Send shortcut",
++              "Resize large attachments",
++              "Show timestamps",
++              "Prompt suggestions",
++            ]
++          : selected === 4
++            ? ["Command palette", "New thread", "Open settings", "Find in thread", "Open terminal"]
++            : [
++                "Split diff",
++                "Hide whitespace",
++                "Review comments",
++                "Show line numbers",
++                "Pull request links",
++              ];
++      labels.forEach((label, i) => {
++        const y = 254 + i * 76;
++        text(label, 0, y);
++        if (selected === 4 || label === "Send shortcut") {
++          text(
++            selected === 4 ? ["⌘ K", "⌘ N", "⌘ ,", "⌘ F", "⌃ J"][i]! : "Enter",
++            628,
++            y,
++            20,
++            "#b4b4be",
++          );
++        } else {
++          box(638, y - 20, 46, 25, i % 3 === 1 ? "#3b3b3f" : "#eeeeef", 14);
++          circle(650 + (i % 3 === 1 ? 0 : 21), y - 7, 9, i % 3 === 1 ? "#a5a5aa" : "#080809");
++        }
++        box(0, y + 30, 690, 1, "#242426", 0);
++      });
++    }
++    ctx.restore();
++  }
++  let mx = 843,
++    my = 470;
++  for (const [i, at] of times.entries()) {
++    const fraction = age((time - at + 0.75) / 0.63);
++    const ease = fraction * fraction * (3 - 2 * fraction);
++    mx += (x + w * 0.79 - mx) * ease;
++    my += (rowY(seq[i]!) - my) * ease;
++  }
++  if (highlights && step >= 0) ring(ctx, mx, my, since);
++  ctx.save();
++  ctx.translate(mx, my);
++  ctx.rotate(-0.21);
++  ctx.fillStyle = "#09090b";
++  ctx.strokeStyle = "white";
++  ctx.lineWidth = 2.6;
++  ctx.lineJoin = "round";
++  ctx.beginPath();
++  ctx.moveTo(0, 0);
++  ctx.lineTo(3, 32);
++  ctx.lineTo(10, 24);
++  ctx.lineTo(16, 37);
++  ctx.lineTo(23, 34);
++  ctx.lineTo(17, 21);
++  ctx.lineTo(29, 21);
++  ctx.closePath();
++  ctx.fill();
++  ctx.stroke();
++  ctx.restore();
++}
++
++function ring(ctx: CanvasRenderingContext2D, x: number, y: number, elapsed: number) {
++  if (elapsed < 0 || elapsed > 0.6) return;
++  ctx.save();
++  ctx.globalAlpha = 1 - elapsed / 0.6;
++  ctx.beginPath();
++  ctx.arc(x, y, 25 + 27 * elapsed, 0, Math.PI * 2);
++  ctx.fillStyle = "#ffe7a82b";
++  ctx.strokeStyle = "#ffcf77";
++  ctx.lineWidth = 2;
++  ctx.fill();
++  ctx.stroke();
++  ctx.restore();
++}
++
++export function paintDemo(
++  canvas: HTMLCanvasElement,
++  source: DemoSource,
++  crop: DemoCrop,
++  time: number,
++  highlights: boolean,
++  marks: readonly DemoClick[],
++) {
++  const ctx = canvas.getContext("2d", { alpha: false });
++  if (!ctx) return;
++  ctx.save();
++  ctx.scale(canvas.width / 1280, canvas.height / 720);
++  if (typeof source === "string") sample(ctx, source, time, highlights);
++  else {
++    ctx.fillStyle = "#09090c";
++    ctx.fillRect(0, 0, 1280, 720);
++    if (source.readyState >= 2) {
++      const width = source.videoWidth / 100,
++        height = source.videoHeight / 100;
++      const w = width * (100 - crop.left - crop.right),
++        h = height * (100 - crop.top - crop.bottom);
++      const scale = Math.min(1280 / w, 720 / h);
++      ctx.drawImage(
++        source,
++        width * crop.left,
++        height * crop.top,
++        w,
++        h,
++        (1280 - w * scale) / 2,
++        (720 - h * scale) / 2,
++        w * scale,
++        h * scale,
++      );
++    }
++  }
++  if (highlights) for (const mark of marks) ring(ctx, mark.x, mark.y, time - mark.time);
++  ctx.restore();
++}
++
++// Only sample scenes render the filmstrip. Real recordings never get decoded in
++// the background to build thumbnails.
++export function paintFilmstrip(target: HTMLCanvasElement, source: "settings" | "threads") {
++  const context = target.getContext("2d");
++  if (!context) return;
++  const tile = document.createElement("canvas");
++  tile.width = 160;
++  tile.height = 90;
++  for (let i = 0; i < 10; i++) {
++    paintDemo(tile, source, fullDemoCrop, i + 0.5, false, []);
++    context.drawImage(tile, i * 162, 0);
++  }
++}
++
++export function seekDemo(video: HTMLVideoElement, time: number) {
++  if (!video.srcObject && video.currentTime !== time) video.currentTime = time;
++}
+diff --git a/apps/web/src/components/DemoModeCapture.ts b/apps/web/src/components/DemoModeCapture.ts
+new file mode 100644
+index 00000000..739b4d27
+--- /dev/null
++++ b/apps/web/src/components/DemoModeCapture.ts
+@@ -0,0 +1,159 @@
++import { paintDemo, type DemoSource, type DemoCrop, type DemoClick } from "./DemoModeCanvas";
++
++export const demoMediaType = () =>
++  typeof MediaRecorder === "undefined" ||
++  typeof HTMLCanvasElement.prototype.captureStream !== "function"
++    ? null
++    : ([
++        "video/mp4;codecs=avc1",
++        "video/mp4;codecs=avc1.640028",
++        "video/webm;codecs=vp9",
++        "video/webm;codecs=vp8",
++        "video/webm",
++      ].find((type) => MediaRecorder.isTypeSupported(type)) ?? null);
++
++export function releaseSource(source: DemoSource) {
++  if (typeof source === "string") return;
++  source.pause();
++  if (typeof MediaStream !== "undefined" && source.srcObject instanceof MediaStream) {
++    source.srcObject.getTracks().forEach((track) => track.stop());
++    source.srcObject = null;
++  }
++  if (source.src) URL.revokeObjectURL(source.src);
++  source.removeAttribute("src");
++  source.load();
++}
++
++export function playDemo(options: {
++  canvas: HTMLCanvasElement;
++  source: DemoSource;
++  crop: DemoCrop;
++  highlights: boolean;
++  marks: readonly DemoClick[];
++  fps: number;
++  offset: number;
++  from: number;
++  duration: number;
++  mimeType: string | null;
++  onProgress: (elapsed: number) => void;
++  onFinish: (clip: Blob | null) => void;
++  onError: () => void;
++}) {
++  const {
++    canvas,
++    source,
++    crop,
++    highlights,
++    marks,
++    fps,
++    from,
++    duration,
++    onFinish,
++    onError,
++    onProgress,
++    mimeType,
++  } = options;
++  const video = typeof source === "string" ? null : source;
++  const chunks: Blob[] = [];
++  let frame = 0,
++    timer = 0,
++    stream: MediaStream | undefined,
++    recorder: MediaRecorder | undefined;
++  let ended = false,
++    cancelled = false;
++  const cleanup = () => {
++    window.cancelAnimationFrame(frame);
++    window.clearTimeout(timer);
++    video?.pause();
++    stream?.getTracks().forEach((track) => track.stop());
++    document.removeEventListener("visibilitychange", visibility);
++    video?.removeEventListener("ended", finish);
++    video?.removeEventListener("error", fail);
++  };
++  const cancel = () => {
++    cancelled = true;
++    try {
++      if (recorder?.state === "recording") recorder.stop();
++    } finally {
++      cleanup();
++    }
++  };
++  const fail = () => {
++    if (cancelled) return;
++    cancel();
++    onError();
++  };
++  const finish = () => {
++    if (ended || cancelled) return;
++    ended = true;
++    cleanup();
++    if (!recorder) {
++      onFinish(null);
++      return;
++    }
++    if (recorder.state === "recording") recorder.stop();
++  };
++  const visibility = () => {
++    if (document.hidden) fail();
++  };
++  const start = async () => {
++    if (video) {
++      if (!video.srcObject) video.currentTime = options.offset + from;
++      await video.play();
++    }
++    if (cancelled) return;
++    paintDemo(canvas, source, crop, from, highlights, marks);
++    if (mimeType) {
++      stream = canvas.captureStream(fps);
++      recorder = new MediaRecorder(stream, {
++        mimeType,
++        videoBitsPerSecond: canvas.width === 1920 ? 8000000 : 4000000,
++      });
++      recorder.ondataavailable = (event) => {
++        if (!cancelled && event.data.size) chunks.push(event.data);
++      };
++      recorder.onerror = fail;
++      recorder.onstop = () => {
++        if (cancelled) return;
++        if (!ended || !chunks.length) {
++          fail();
++          return;
++        }
++        onFinish(new Blob(chunks, { type: chunks[0]!.type || mimeType }));
++      };
++      recorder.start();
++    }
++    video?.addEventListener("ended", finish);
++    video?.addEventListener("error", fail);
++    const startTime = performance.now();
++    let lastFrame = -Infinity,
++      lastUpdate = -Infinity;
++    const tick = (now: number) => {
++      if (ended || cancelled) return;
++      const elapsed = from + Math.max(0, now - startTime) / 1000;
++      if (elapsed >= duration) {
++        finish();
++        return;
++      }
++      if (now - lastFrame >= 1000 / fps - 1) {
++        try {
++          paintDemo(canvas, source, crop, elapsed, highlights, marks);
++        } catch {
++          fail();
++          return;
++        }
++        lastFrame = now;
++      }
++      if (now - lastUpdate >= 100) {
++        onProgress(elapsed);
++        lastUpdate = now;
++      }
++      frame = window.requestAnimationFrame(tick);
++    };
++    frame = window.requestAnimationFrame(tick);
++    timer = window.setTimeout(finish, (duration - from) * 1000);
++  };
++  document.addEventListener("visibilitychange", visibility);
++  void start().catch(fail);
++  return cancel;
++}
 diff --git a/apps/web/src/components/RightPanelTabs.tsx b/apps/web/src/components/RightPanelTabs.tsx
 index 24184ad7..50070bc1 100644
 --- a/apps/web/src/components/RightPanelTabs.tsx
@@ -780,11 +1852,762 @@ index 24184ad7..50070bc1 100644
            />
          ) : null}
        </div>
+diff --git a/apps/web/src/components/RunReview.tsx b/apps/web/src/components/RunReview.tsx
+new file mode 100644
+index 00000000..8ff9bfee
+--- /dev/null
++++ b/apps/web/src/components/RunReview.tsx
+@@ -0,0 +1,739 @@
++import {
++  scopeProjectRef,
++  scopeThreadRef,
++  scopedThreadKey,
++  scopedProjectKey,
++} from "@t3tools/client-runtime/environment";
++import type { EnvironmentThreadShell as Thread } from "@t3tools/client-runtime/state/shell";
++import { turnChanges } from "@t3tools/client-runtime/state/thread-repositories";
++import { AuthOrchestrationReadScope, type ScopedThreadRef } from "@t3tools/contracts";
++import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
++import { formatModelSlugName } from "@t3tools/shared/model";
++import { T, useGT, useMessages, Var } from "gt-react";
++import { useState } from "react";
++import {
++  ArrowRight,
++  ChevronDownIcon,
++  ClockIcon,
++  EyeIcon,
++  EyeOffIcon,
++  FileDiff,
++  GitBranchIcon,
++  TriangleAlertIcon,
++} from "~/classicIcons";
++import { useAssetUrlState } from "~/assets/assetUrls";
++import { useDiffPanelStore } from "~/diffPanelStore";
++import { useRightPanelStore } from "~/rightPanelStore";
++import {
++  useProjects,
++  useQuietThreadProjection,
++  useThreadCheckpointSummaries,
++  useThreadError,
++  useThreadStatus,
++  useTimelineVisibleTurnItems,
++} from "~/state/entities";
++import { useEnvironmentScope } from "~/state/session";
++import { useCheckpointDiff } from "~/state/queries";
++import { markdownMessagePreview } from "./chat/timelineMinimapItems";
++import { Button } from "./ui/button";
++import { Command, CommandInput, CommandItem, CommandList } from "./ui/command";
++import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover";
++import {
++  checkpointFiles,
++  originalExcerpt,
++  runRanges,
++  compareRunFiles,
++  defaultPair,
++  reviewFileKey,
++  runEvidence,
++} from "./runReview.logic";
++
++interface ReviewProps {
++  mode: "compare" | "shared";
++  threads: readonly Thread[];
++  onOpen: (ref: ScopedThreadRef) => void;
++}
++
++const refOf = (thread: Thread) => scopeThreadRef(thread.environmentId, thread.id);
++const keyOf = (thread: Thread) => scopedThreadKey(refOf(thread));
++const projectOf = (thread: Thread) =>
++  scopedProjectKey(scopeProjectRef(thread.environmentId, thread.projectId));
++
++function ThreadPicker({
++  threads,
++  selected,
++  exclude,
++  label,
++  choose,
++}: {
++  threads: readonly Thread[];
++  selected: Thread;
++  exclude: Thread;
++  label: string;
++  choose: (thread: Thread) => void;
++}) {
++  const gt = useGT();
++  const [open, setOpen] = useState(false);
++  const [query, setQuery] = useState("");
++  const names = new Map(
++    useProjects().map((p) => [scopedProjectKey(scopeProjectRef(p.environmentId, p.id)), p.title]),
++  );
++  const caption = (thread: Thread) =>
++    [names.get(projectOf(thread)), thread.group?.name, thread.branch, thread.id.slice(-6)]
++      .filter(Boolean)
++      .join(" · ");
++  const shown = !open
++    ? []
++    : threads
++        .filter(
++          (thread) =>
++            thread !== exclude &&
++            (thread.title + " " + caption(thread))
++              .toLowerCase()
++              .includes(query.toLowerCase().trim()),
++        )
++        .slice(0, 60);
++  return (
++    <Popover
++      open={open}
++      onOpenChange={(value) => {
++        setOpen(value);
++        setQuery("");
++      }}
++    >
++      <PopoverTrigger
++        render={
++          <Button
++            variant="outline"
++            size="sm"
++            className="min-w-0 justify-between"
++            aria-label={label}
++          />
++        }
++      >
++        <span className="truncate" dir="auto">
++          {selected.title || gt`Untitled thread`}
++        </span>
++        <ChevronDownIcon aria-hidden />
++      </PopoverTrigger>
++      <PopoverPopup width="md" padding="none" align="start">
++        <Command mode="none" value={query} onValueChange={setQuery} aria-label={label}>
++          <CommandInput placeholder={gt`Search threads or projects…`} />
++          <CommandList className="max-h-64 overflow-y-auto">
++            {shown.length === 0 ? (
++              <div className="px-3 py-4 text-sm text-muted-foreground">
++                <T>No other matching threads</T>
++              </div>
++            ) : (
++              shown.map((thread) => (
++                <CommandItem
++                  key={keyOf(thread)}
++                  value={keyOf(thread)}
++                  onClick={() => {
++                    choose(thread);
++                    setOpen(false);
++                    setQuery("");
++                  }}
++                >
++                  <span className="flex min-w-0 flex-col">
++                    <span className="truncate" dir="auto">
++                      {thread.title || gt`Untitled thread`}
++                    </span>
++                    <span className="truncate text-xs text-muted-foreground">
++                      {caption(thread)}
++                    </span>
++                  </span>
++                </CommandItem>
++              ))
++            )}
++          </CommandList>
++        </Command>
++      </PopoverPopup>
++    </Popover>
++  );
++}
++
++function useRun(thread: Thread) {
++  const gt = useGT();
++  const allowed = useEnvironmentScope(thread.environmentId, AuthOrchestrationReadScope);
++  const ref = refOf(thread);
++  const target = allowed ? ref : null;
++  const status = useThreadStatus(target);
++  const error = useThreadError(target);
++  const detail = useQuietThreadProjection(target)?.projection;
++  const id = thread.runtime?.activeRunId ?? thread.latestRun?.runId;
++  const run = detail?.runs.findLast((r) => r.id === id);
++  const items = useTimelineVisibleTurnItems(target);
++  const turn = useThreadCheckpointSummaries(target).findLast(
++    (c) => c.runId === id && c.status !== "stale",
++  );
++  const issue = !allowed
++    ? gt`Read access required`
++    : status === "deleted"
++      ? gt`Thread no longer available`
++      : error
++        ? gt`Could not load this run`
++        : !detail
++          ? gt`Loading run…`
++          : !id
++            ? gt`No run yet`
++            : null;
++  const evidence = id && !issue ? runEvidence(items, id) : null;
++  const changes =
++    turn && !issue && (turn.status === "ready" || turn.repositories?.length)
++      ? turnChanges(turn)
++      : null;
++  const files = new Map<string, string>();
++  if (changes) {
++    for (const file of changes.rootFiles) files.set(reviewFileKey(null, file.path), file.path);
++    for (const repo of changes.repositories)
++      for (const file of repo.files)
++        files.set(reviewFileKey(repo.repositoryPath, file.path), repo.name + "/" + file.path);
++  } else if (evidence) {
++    for (const path of evidence.paths) files.set(reviewFileKey(null, path), path);
++  }
++  const model = run?.modelSelection.model;
++  const latest = thread.latestRun;
++  const elapsed =
++    latest?.runId === id && latest?.startedAt && latest.completedAt
++      ? Date.parse(latest.completedAt) - Date.parse(latest.startedAt)
++      : 0;
++  return {
++    thread,
++    ref,
++    id,
++    issue,
++    evidence,
++    files,
++    changes,
++    turn,
++    model,
++    elapsed,
++    cached: status === "cached",
++    runStatus: run?.status ?? latest?.status,
++  };
++}
++
++type Run = ReturnType<typeof useRun>;
++function openDiff(run: Run, onOpen: ReviewProps["onOpen"]) {
++  if (!run.id || !run.changes) return;
++  useDiffPanelStore.getState().selectTurn(run.ref, run.id);
++  useRightPanelStore.getState().open(run.ref, "diff");
++  onOpen(run.ref);
++}
++
++function RunImage({ thread, attachmentId }: { thread: Thread; attachmentId: string }) {
++  const gt = useGT();
++  const asset = useAssetUrlState(thread.environmentId, { _tag: "attachment", attachmentId });
++  const [failed, setFailed] = useState(false);
++  return !failed && asset._tag === "Success" ? (
++    <img
++      loading="lazy"
++      decoding="async"
++      className="max-h-44 w-full rounded-lg bg-background object-contain"
++      src={asset.url}
++      alt={gt`Image from the assistant’s reply`}
++      onError={() => setFailed(true)}
++    />
++  ) : null;
++}
++
++function RunCard({
++  run,
++  letter,
++  blind,
++  onOpen,
++}: {
++  run: Run;
++  letter: string;
++  blind: boolean;
++  onOpen: ReviewProps["onOpen"];
++}) {
++  const gt = useGT();
++  const m = useMessages();
++  const checks = run.evidence?.checks ?? [];
++  const passed = checks.filter((c) => c.passed).length;
++  const totals = run.changes?.totals;
++  const reply = markdownMessagePreview(run.evidence?.reply ?? null);
++  return (
++    <div className="flex min-w-0 flex-col gap-3 rounded-2xl border border-border bg-card p-4">
++      <div className="flex items-center gap-2">
++        <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-fill-hover font-mono">
++          {letter}
++        </span>
++        <span className="min-w-0 truncate font-medium">
++          {blind
++            ? gt`Run ${{ letter }}`
++            : run.model
++              ? formatModelSlugName(run.model)
++              : gt`Model unknown`}
++        </span>
++        {run.elapsed > 0 && (
++          <span className="ms-auto flex shrink-0 items-center gap-1 text-xs tabular-nums text-muted-foreground">
++            <ClockIcon className="size-3.5" aria-hidden />
++            {formatDuration(run.elapsed, m)}
++          </span>
++        )}
++      </div>
++      {run.issue ? (
++        <p role="status" className="flex-1 text-muted-foreground">
++          {run.issue}
++        </p>
++      ) : (
++        <>
++          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
++            <span className="capitalize">{run.runStatus?.replaceAll("_", " ")}</span>
++            {run.cached && <T>Cached</T>}
++            {!blind && run.thread.branch && (
++              <span className="flex min-w-0 items-center gap-1">
++                <GitBranchIcon className="size-3.5 shrink-0" aria-hidden />
++                <span className="truncate">{run.thread.branch}</span>
++              </span>
++            )}
++          </div>
++          {run.evidence?.imageId && (
++            <RunImage
++              key={run.evidence.imageId}
++              thread={run.thread}
++              attachmentId={run.evidence.imageId}
++            />
++          )}
++          <p
++            dir="auto"
++            className="min-h-24 flex-1 rounded-xl border border-border/60 bg-background/70 p-3 text-sm leading-relaxed wrap-anywhere"
++          >
++            <span className="line-clamp-6">{reply ?? gt`No finished reply yet`}</span>
++          </p>
++          {checks.length > 0 ? (
++            <div>
++              <div className="text-sm">
++                <T>Check commands passed</T>{" "}
++                <span
++                  className={
++                    passed === checks.length ? "text-success-foreground" : "text-warning-foreground"
++                  }
++                >
++                  {passed} / {checks.length}
++                </span>
++              </div>
++              <div aria-hidden className="mt-2 flex gap-1">
++                {checks.slice(-40).map(({ id, passed: ok }) => (
++                  <span
++                    key={id}
++                    className={
++                      ok
++                        ? "h-2 flex-1 rounded-xs bg-success"
++                        : "h-2 flex-1 rounded-xs bg-destructive"
++                    }
++                  />
++                ))}
++              </div>
++            </div>
++          ) : (
++            <span className="text-xs text-muted-foreground">
++              <T>No check results reported</T>
++            </span>
++          )}
++          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
++            {totals ? (
++              <span className="flex items-center gap-2 text-xs tabular-nums">
++                <FileDiff className="size-4" aria-hidden />
++                <T>Files</T> {totals.count}{" "}
++                <span className="text-success-foreground">+{totals.additions}</span>{" "}
++                <span className="text-destructive-foreground">−{totals.deletions}</span>
++              </span>
++            ) : (
++              <span className="text-xs text-muted-foreground">
++                <T>No saved diff</T>
++              </span>
++            )}
++            {totals && totals.count > 0 && (
++              <Button size="xs" variant="ghost" onClick={() => openDiff(run, onOpen)}>
++                <T>View diff</T>
++              </Button>
++            )}
++          </div>
++        </>
++      )}
++      <Button disabled={!!run.issue} variant="outline" onClick={() => onOpen(run.ref)}>
++        <T>
++          Continue with <Var>{letter}</Var>
++        </T>
++        <ArrowRight aria-hidden />
++      </Button>
++    </div>
++  );
++}
++
++function useRunPatch(run: Run, enabled: boolean) {
++  const turn = run.turn?.checkpointTurnCount;
++  const query = useCheckpointDiff(
++    {
++      environmentId: run.thread.environmentId,
++      threadId: run.thread.id,
++      fromTurnCount: turn ? turn - 1 : null,
++      toTurnCount: turn ?? null,
++      ignoreWhitespace: false,
++      cacheScope: run.id ? "turn:" + run.id : null,
++    },
++    { enabled: enabled && !!run.changes && !run.issue },
++  );
++  const data = query.data;
++  const files =
++    !query.error && data && data.threadId === run.thread.id && data.toTurnCount === turn
++      ? checkpointFiles(data)
++      : null;
++  return { files, error: query.error, pending: query.isPending };
++}
++
++function OverlapMap({
++  left,
++  right,
++  a,
++  b,
++}: {
++  left: Parameters<typeof runRanges>[0];
++  right: Parameters<typeof runRanges>[0];
++  a: string;
++  b: string;
++}) {
++  const lhs = runRanges(left),
++    rhs = runRanges(right);
++  const start = Math.min(lhs[0]?.start ?? 0, rhs[0]?.start ?? 0);
++  const end = Math.max(lhs.at(-1)?.end ?? 0, rhs.at(-1)?.end ?? 0);
++  const track = (title: string, spans: ReturnType<typeof runRanges>, color: string) => (
++    <div className="flex min-w-0 items-center gap-2">
++      <span className="w-1/3 truncate text-xs" dir="auto">
++        {title}
++      </span>
++      <div className="relative h-4 flex-1 overflow-hidden rounded bg-fill-hover" dir="ltr">
++        {spans.slice(0, 120).map((span) => (
++          <span
++            key={span.start + ":" + span.end + ":" + Boolean(span.after)}
++            className={color}
++            style={{
++              left: ((span.start - start) / (end - start + 1)) * 100 + "%",
++              width: ((span.end - span.start + 1) / (end - start + 1)) * 100 + "%",
++            }}
++          />
++        ))}
++      </div>
++    </div>
++  );
++  // Bound DOM size on large patches without drawing misleading partial tracks.
++  if (lhs.length > 120 || rhs.length > 120) return null;
++  return (
++    <div className="space-y-1.5 py-2" aria-hidden>
++      <div
++        className="ms-auto flex w-2/3 justify-between ps-2 font-mono text-xs text-muted-foreground"
++        dir="ltr"
++      >
++        <span>{start}</span>
++        <span>{end}</span>
++      </div>
++      {track(a, lhs, "absolute inset-y-0 min-w-px rounded bg-info/60")}
++      {track(b, rhs, "absolute inset-y-0 min-w-px rounded bg-warning/60")}
++    </div>
++  );
++}
++
++function SharedEdits({ a, b, onOpen }: { a: Run; b: Run; onOpen: ReviewProps["onOpen"] }) {
++  const gt = useGT();
++  const same = projectOf(a.thread) === projectOf(b.thread);
++  const common = same ? Array.from(a.files).filter(([key]) => b.files.has(key)) : [];
++  const canInspect = common.length > 0 && !!a.changes && !!b.changes;
++  const first = useRunPatch(a, canInspect);
++  const second = useRunPatch(b, canInspect);
++  const [limit, setLimit] = useState(20);
++  if (!same)
++    return (
++      <p className="text-sm text-muted-foreground">
++        <T>Choose threads in the same project and environment to match files.</T>
++      </p>
++    );
++  if (a.issue || b.issue) return <p role="status">{a.issue || b.issue}</p>;
++  const sameCheckout = a.thread.worktreePath === b.thread.worktreePath;
++  const short = [a, b].some((run) => run.changes && run.changes.totals.count > run.files.size);
++  const pending = canInspect && (first.pending || second.pending);
++  return (
++    <div className="space-y-3">
++      <div className="rounded-xl border border-border bg-card p-4">
++        <div className="flex items-center gap-2 font-medium">
++          {sameCheckout ? (
++            <>
++              <TriangleAlertIcon aria-hidden className="size-4 text-warning-foreground" />
++              <T>Same checkout</T>
++            </>
++          ) : (
++            <>
++              <GitBranchIcon aria-hidden className="size-4" />
++              <T>Separate worktrees</T>
++            </>
++          )}
++        </div>
++        <p className="mt-1 text-sm text-muted-foreground">
++          {sameCheckout
++            ? gt`Both threads can write to this checkout. Shared edits may appear in both snapshots.`
++            : gt`Edits are isolated. Review overlapping changes before merging.`}
++        </p>
++        <div className="mt-3 space-y-2">
++          {[a, b].map((run) => (
++            <div
++              key={keyOf(run.thread)}
++              className="flex flex-wrap items-center justify-between gap-2"
++            >
++              <span className="min-w-0 flex-1 truncate text-sm" dir="auto">
++                {run.thread.title}
++              </span>
++              <span className="text-xs capitalize text-muted-foreground">
++                {run.runStatus?.replaceAll("_", " ")}
++              </span>
++              {run.changes && run.files.size > 0 && (
++                <Button variant="outline" size="xs" onClick={() => openDiff(run, onOpen)}>
++                  <T>View diff</T>
++                </Button>
++              )}
++              <Button variant="outline" size="xs" onClick={() => onOpen(run.ref)}>
++                <T>Open thread</T>
++                <ArrowRight aria-hidden />
++              </Button>
++            </div>
++          ))}
++        </div>
++      </div>
++      {(!a.changes || !b.changes || short) && (
++        <p className="text-xs text-muted-foreground">
++          <T>
++            Partial comparison. Only reported files are listed until both runs have complete
++            checkpoints.
++          </T>
++        </p>
++      )}
++      <div className="flex items-center justify-between gap-2">
++        <h3 className="font-medium">
++          <T>Shared paths</T> · {common.length}
++        </h3>
++        {pending && (
++          <span role="status">
++            <T>Checking lines…</T>
++          </span>
++        )}
++      </div>
++      {!common.length && (
++        <p className="text-sm text-muted-foreground">
++          <T>No common paths in the available changes.</T>
++        </p>
++      )}
++      {common.slice(0, limit).map(([key, path]) => {
++        const left = first.files?.get(key);
++        const right = second.files?.get(key);
++        const overlap = compareRunFiles(left, right);
++        return (
++          <div key={key} className="rounded-xl border border-border bg-card p-3">
++            <div className="flex items-center gap-2">
++              <FileDiff className="size-4 shrink-0" aria-hidden />
++              <span dir="ltr" className="font-mono text-xs wrap-anywhere">
++                {path}
++              </span>
++            </div>
++            {!overlap ? (
++              <div className="mt-2 text-xs text-muted-foreground">
++                {pending
++                  ? gt`Loading patches…`
++                  : first.error || second.error
++                    ? gt`Could not load checkpoints.`
++                    : gt`No matching file baseline. Line overlap unknown.`}
++              </div>
++            ) : overlap.length === 0 ? (
++              <p className="mt-2 text-sm text-muted-foreground">
++                <T>No overlapping edits on the same file version.</T>
++              </p>
++            ) : (
++              <div className="mt-2 space-y-2">
++                {left && right && (
++                  <OverlapMap left={left} right={right} a={a.thread.title} b={b.thread.title} />
++                )}
++                {overlap.slice(0, 10).map((span) => (
++                  <div key={span.start + ":" + span.end + ":" + Boolean(span.after)}>
++                    <div className="text-sm text-warning-foreground">
++                      {span.after
++                        ? gt`Both inserted after line ${{ line: span.start }}`
++                        : span.start === span.end
++                          ? gt`Both changed line ${{ line: span.start }}`
++                          : gt`Both changed lines ${{ from: span.start }}–${{ to: span.end }}`}
++                    </div>
++                    {!span.after && left && (
++                      <pre
++                        className="mt-1 max-h-28 overflow-auto rounded-lg bg-background/70 p-2 font-mono text-xs"
++                        dir="ltr"
++                      >
++                        {originalExcerpt(left, span)}
++                      </pre>
++                    )}
++                  </div>
++                ))}
++                {overlap.length > 10 && (
++                  <span className="text-xs text-muted-foreground">
++                    <T>Showing the first 10 overlaps</T>
++                  </span>
++                )}
++              </div>
++            )}
++          </div>
++        );
++      })}
++      {common.length > limit && (
++        <Button variant="outline" onClick={() => setLimit(limit + 20)}>
++          <T>Show more files</T>
++        </Button>
++      )}
++    </div>
++  );
++}
++
++function ReviewPair({
++  a,
++  b,
++  mode,
++  onOpen,
++  blind,
++}: { a: Thread; b: Thread; blind: boolean } & Pick<ReviewProps, "mode" | "onOpen">) {
++  const first = useRun(a),
++    second = useRun(b);
++  const gt = useGT();
++  const prompt =
++    first.evidence?.prompt && first.evidence.prompt === second.evidence?.prompt
++      ? markdownMessagePreview(first.evidence.prompt, { escapeHtml: true })
++      : null;
++  return mode === "shared" ? (
++    <SharedEdits a={first} b={second} onOpen={onOpen} />
++  ) : (
++    <>
++      {prompt ? (
++        <div dir="auto" className="line-clamp-2 text-base font-medium wrap-anywhere">
++          {prompt}
++        </div>
++      ) : first.evidence?.prompt && second.evidence?.prompt ? (
++        <div className="text-xs text-warning-foreground">{gt`These runs started with different messages.`}</div>
++      ) : null}
++      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
++        <RunCard run={first} letter="A" blind={blind} onOpen={onOpen} />
++        <RunCard run={second} letter="B" blind={blind} onOpen={onOpen} />
++      </div>
++      <p className="text-xs text-muted-foreground">
++        <T>
++          Check counts reflect loaded test and lint commands. Continuing opens the thread and keeps
++          both runs.
++        </T>
++      </p>
++    </>
++  );
++}
++
++export function RunReview({ threads, mode, onOpen }: ReviewProps) {
++  const gt = useGT();
++  const choices = threads
++    .filter((t) => t.archivedAt === null && (t.latestRun || t.runtime?.activeRunId))
++    .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
++  const initial = defaultPair(choices, mode === "shared");
++  // Initial A/B order is independent of which model completed first.
++  const [pair, setPair] = useState(() =>
++    mode === "compare" ? initial?.map(keyOf).toSorted() : initial?.map(keyOf),
++  );
++  const [choosing, setChoosing] = useState(false);
++  const [blind, setBlind] = useState(mode === "compare");
++
++  if (!initial)
++    return (
++      <p className="py-5 text-center text-sm text-muted-foreground">
++        <T>Start a run in two threads to compare them here.</T>
++      </p>
++    );
++  const a = choices.find((t) => keyOf(t) === pair?.[0]) ?? initial[0];
++  const b = choices.find((t) => keyOf(t) === pair?.[1] && t !== a) ?? choices.find((t) => t !== a)!;
++  const hidden = mode === "compare" && blind;
++  const same = projectOf(a) === projectOf(b);
++  return (
++    <div className="min-w-0 space-y-4 text-sm">
++      <div className="flex flex-wrap items-center justify-between gap-2">
++        <span className="text-muted-foreground">
++          <T>Latest run in each thread</T>
++          {mode === "compare" && (
++            <>
++              {" "}
++              ·{" "}
++              {!same
++                ? gt`Different projects`
++                : a.worktreePath === b.worktreePath
++                  ? gt`Same checkout`
++                  : gt`Separate worktrees`}
++            </>
++          )}
++        </span>
++        {mode === "compare" && (
++          <div className="flex flex-wrap items-center gap-1">
++            {hidden && (
++              <Button
++                variant="ghost"
++                size="xs"
++                onClick={() => {
++                  if (choosing && Math.random() < 0.5) setPair([keyOf(b), keyOf(a)]);
++                  setChoosing(!choosing);
++                }}
++              >
++                {choosing ? gt`Done` : gt`Choose threads`}
++              </Button>
++            )}
++            <Button
++              variant="outline"
++              size="xs"
++              onClick={() => {
++                if (!hidden && Math.random() < 0.5) setPair([keyOf(b), keyOf(a)]);
++                setChoosing(false);
++                setBlind(!hidden);
++              }}
++            >
++              {hidden ? (
++                <>
++                  <EyeIcon aria-hidden />
++                  <T>Reveal models</T>
++                </>
++              ) : (
++                <>
++                  <EyeOffIcon aria-hidden />
++                  <T>Blind review</T>
++                </>
++              )}
++            </Button>
++          </div>
++        )}
++      </div>
++      {(!hidden || choosing) && (
++        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
++          <ThreadPicker
++            threads={choices}
++            selected={a}
++            exclude={b}
++            label={gt`First thread`}
++            choose={(next) => setPair([keyOf(next), keyOf(b)])}
++          />
++          <ThreadPicker
++            threads={choices}
++            selected={b}
++            exclude={a}
++            label={gt`Second thread`}
++            choose={(next) => setPair([keyOf(a), keyOf(next)])}
++          />
++        </div>
++      )}
++      <ReviewPair
++        key={JSON.stringify([keyOf(a), keyOf(b)])}
++        mode={mode}
++        a={a}
++        b={b}
++        onOpen={onOpen}
++        blind={hidden}
++      />
++    </div>
++  );
++}
 diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
-index 55496c19..51d124ef 100644
+index 55496c19..72f6b15b 100644
 --- a/apps/web/src/components/Sidebar.tsx
 +++ b/apps/web/src/components/Sidebar.tsx
-@@ -140,6 +140,7 @@ import {
+@@ -1,3 +1,5 @@
++import { ThreadDesk } from "./sidebar/ThreadDesk";
++import { useSteadyRows } from "./sidebar/useSteadyRows";
+ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+ import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
+ import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
+@@ -140,6 +142,7 @@ import {
    useThreadActions,
  } from "../hooks/useThreadActions";
  import { useHandleNewThread } from "../hooks/useHandleNewThread";
@@ -792,7 +2615,7 @@ index 55496c19..51d124ef 100644
  import { useProjectPin } from "../hooks/useProjectGroupUpdate";
  import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
  import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
-@@ -1177,6 +1178,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1177,6 +1180,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
    useEffect(() => trackUnreadExpiryActivity(window), []);
    const router = useRouter();
    const { isMobile, setOpenMobile } = useSidebarMobile();
@@ -800,7 +2623,89 @@ index 55496c19..51d124ef 100644
    const composerRef = useComposerHandleContext();
    const keybindings = useAtomValue(primaryServerKeybindingsAtom);
    const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
-@@ -4245,6 +4247,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -1569,6 +1573,31 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     },
+   );
+ 
++  const freshLayout = useSidebarThreads({
++    projectScopeKey,
++    scopedProjectKeys,
++    serverConfigs,
++    connectedEnvironmentIds,
++    optimisticDrop,
++    threads: listedThreads,
++    delegatedUnderParent,
++    routeRowThreadKey,
++    departingThreadKey,
++    folderGroups: boringSidebarEnabled
++      ? scopedProjectGroups.length === 0
++        ? // An archived project keeps a folder for its active threads, below the rest.
++          [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
++        : scopedProjectGroups
++      : null,
++    keepEmptyFolders: (group) =>
++      scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
++  });
++
++  const steady = useSteadyRows(
++    freshLayout,
++    JSON.stringify([projectScopeKey, routeRowThreadKey, boringSidebarEnabled]),
++    !isSearchingThreads && !dragState && !actionSweep && !optimisticDrop && !renamingThreadRef,
++  );
+   const {
+     pinnedThreads,
+     visiblePinned,
+@@ -1619,26 +1648,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     activeKeys,
+     pinnedKeysById,
+     activeKeysById,
+-  } = useSidebarThreads({
+-    projectScopeKey,
+-    scopedProjectKeys,
+-    serverConfigs,
+-    connectedEnvironmentIds,
+-    optimisticDrop,
+-    threads: listedThreads,
+-    delegatedUnderParent,
+-    routeRowThreadKey,
+-    departingThreadKey,
+-    folderGroups: boringSidebarEnabled
+-      ? scopedProjectGroups.length === 0
+-        ? // An archived project keeps a folder for its active threads, below the rest.
+-          [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
+-        : scopedProjectGroups
+-      : null,
+-    keepEmptyFolders: (group) =>
+-      scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+-  });
+-
++  } = steady.order;
+   // A closed Idle section lists only the open thread, so it takes no drops, as a closed Pinned.
+   const idleCollapsed = projectFolders === null && !idleExpanded && activeThreads.length > 0;
+   const setThreadGroups = useSetThreadGroups();
+@@ -3989,6 +3999,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+         }
+       >
+         <SidebarGroup className="flex-1" role="presentation" data-sidebar-thread-list="">
++          {!isSearchingThreads && (
++            <ThreadDesk
++              threads={freshLayout.searchableThreads}
++              paused={steady.paused}
++              onOpen={navigateToThread}
++            />
++          )}
+           {isSearchingThreads ? (
+             threadSearchResults.length > 0 ? (
+               <DndContext
+@@ -4139,6 +4156,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+               >
+                 <ul
+                   ref={attachTreeRef}
++                  {...steady.handlers}
+                   // Presentation flattens VoiceOver's list interaction boundary while preserving descendant
+                   // controls.
+                   role="presentation"
+@@ -4245,6 +4263,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                            settlementSupported={serverConfigs.has(thread.environmentId)}
                            snoozeSupported={serverConfigs.has(thread.environmentId)}
                            pinningSupported={serverConfigs.has(thread.environmentId)}
@@ -808,7 +2713,7 @@ index 55496c19..51d124ef 100644
                            multiplePullRequestsSupported={serverConfigs.has(thread.environmentId)}
                            isPinned={thread.pinnedAt != null}
                            dropVerb={dragState?.activeKey === threadKey ? dragVerb(thread) : null}
-@@ -4709,6 +4712,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+@@ -4709,6 +4728,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
          </SidebarGroup>
        </SidebarContent>
        <SidebarChromeFooter
@@ -883,6 +2788,71 @@ index bef7d57a..53e2dfe3 100644
        <div
          className={cn(
            "grid text-xs text-muted-foreground",
+diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
+index 5e511e21..e476c242 100644
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -1,3 +1,4 @@
++import { ContextPreview } from "./ContextPreview";
+ import { copySnapshot } from "./copySnapshot";
+ import { recordingFile } from "../files/voiceWaveform";
+ import { VoiceInputSetup } from "./VoiceInputSetup";
+@@ -4648,6 +4649,27 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+   );
+ 
+   // Built outside the form's JSX so typing, which rebuilds that JSX, leaves them cached.
++  const hasPreviewAttachments = composerFiles.length > 0 || composerImages.length > 0;
++  const contextPreview =
++    !isComposerCollapsedMobile &&
++    !activePendingProgress &&
++    !isEditingQueuedMessage &&
++    !speechInput.freezesEditor ? (
++      <ContextPreview
++        key={attachmentTargetKey}
++        target={attachmentDraftTarget}
++        files={composerFiles}
++        images={composerImages}
++        promptRef={promptRef}
++        editable={
++          canOperateThread &&
++          !isSendBusy &&
++          !composerSendHeld &&
++          !isRevertingCheckpoint &&
++          !speechInput.freezesEditor
++        }
++      />
++    ) : null;
+   const composerAttachmentMediaRow =
+     !isComposerCollapsedMobile &&
+     (uncommittedSnapShotIds.length > 0 ||
+@@ -5057,10 +5079,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+                 />
+               </DeferredComposerCommandMenuLayer>
+ 
+-              {(composerAttachmentMediaRow ||
++              {((hasPreviewAttachments && contextPreview) ||
++                composerAttachmentMediaRow ||
+                 composerAttachmentFileList ||
+                 (!isComposerCollapsedMobile && !!queuedTiles?.length)) && (
+                 <ComposerAttachmentZone inert={speechInput.freezesEditor}>
++                  {hasPreviewAttachments ? contextPreview : null}
+                   {!isComposerCollapsedMobile && queuedTiles && queuedTiles.length > 0 && (
+                     <ComposerQueuedAttachmentRow
+                       attachments={queuedTiles}
+@@ -5227,7 +5251,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+                     "hidden sm:flex",
+                 )}
+               >
+-                {composerAttachButton ? <div className="me-2">{composerAttachButton}</div> : null}
++                {composerAttachButton || (!hasPreviewAttachments && contextPreview) ? (
++                  <div className="me-2 flex items-center">
++                    {composerAttachButton}
++                    {hasPreviewAttachments ? null : contextPreview}
++                  </div>
++                ) : null}
+                 <div
+                   data-chat-composer-actions="right"
+                   data-chat-composer-transition-actions="true"
 diff --git a/apps/web/src/components/chat/ChatHeader.tsx b/apps/web/src/components/chat/ChatHeader.tsx
 index 01ee615e..4604d70f 100644
 --- a/apps/web/src/components/chat/ChatHeader.tsx
@@ -917,6 +2887,317 @@ index 9ee75163..69da3a9d 100644
    }
    return (
      <RightPanelSheet
+diff --git a/apps/web/src/components/chat/ContextPreview.tsx b/apps/web/src/components/chat/ContextPreview.tsx
+new file mode 100644
+index 00000000..82024993
+--- /dev/null
++++ b/apps/web/src/components/chat/ContextPreview.tsx
+@@ -0,0 +1,305 @@
++import { useState, type RefObject } from "react";
++import { useGT, useMessages } from "gt-react";
++import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
++import { LayersIcon, FileTextIcon, History, ChevronDown } from "~/classicIcons";
++import { useFormattingLocale } from "~/i18n/I18nProvider";
++import { randomUUID } from "~/lib/utils";
++import { releaseDraftAttachment } from "../../lib/attachmentUploadQueue";
++import {
++  useComposerDraftStore,
++  type ComposerThreadTarget,
++  type ComposerFileAttachment,
++  type ComposerImageAttachment,
++} from "../../composerDraftStore";
++import { Button } from "../ui/button";
++import { SharedTooltipTrigger } from "../ui/shared-tooltip";
++import { Input } from "../ui/input";
++import { Popover, PopoverTrigger, PopoverPopup } from "../ui/popover";
++import { composerFloatingLayerProps } from "./composerEventScope";
++import { estimateTokens, textAttachment, excerptRange, initialLines } from "./contextPreviewLogic";
++
++// In-memory only. Undo follows local draft file identity through thread switches;
++// it never revives a stale server upload id or saves the discarded bytes to disk.
++const originals = new WeakMap<File, File>();
++const MAX_EXCERPT_BYTES = 4 * 1024 * 1024;
++type Props = {
++  readonly target: ComposerThreadTarget;
++  readonly files: readonly ComposerFileAttachment[];
++  readonly images: readonly ComposerImageAttachment[];
++  readonly editable: boolean;
++};
++type Selection = { id: string; text: string; first: string; last: string; count: number };
++async function readTextSelection(file: File, id: string): Promise<Selection | null> {
++  try {
++    const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
++    if (!text || text.includes("\0")) return null;
++    const { start, end, count } = initialLines(text);
++    return { id, text, first: String(start), last: String(end), count };
++  } catch {
++    return null;
++  }
++}
++function ContextContents({
++  target,
++  files,
++  images,
++  editable,
++  promptBytes,
++}: { promptBytes: number } & Props) {
++  const gt = useGT();
++  const m = useMessages();
++  const locale = useFormattingLocale();
++  const number = (n: number) => n.toLocaleString(locale);
++  const [selection, setSelection] = useState<Selection | null>(null);
++  const [loading, setLoading] = useState<string | null>(null);
++  const [error, setError] = useState("");
++  const selected = files.find((f) => f.id === selection?.id);
++  const excerpt =
++    selection && selected
++      ? excerptRange(selection.text, Number(selection.first), Number(selection.last))
++      : null;
++  const promptTokens = estimateTokens(promptBytes);
++  const total = files.reduce(
++    (n, f) => n + (textAttachment(f) ? estimateTokens(f.sizeBytes) : 0),
++    promptTokens,
++  );
++  const next =
++    selected && excerpt
++      ? total - estimateTokens(selected.sizeBytes) + estimateTokens(new Blob([excerpt]).size)
++      : total;
++  const choose = async (f: ComposerFileAttachment) => {
++    if (!f.file || loading) return;
++    setError("");
++    if (selection?.id === f.id) {
++      setSelection(null);
++      return;
++    }
++    setSelection(null);
++    setLoading(f.id);
++    const range = await readTextSelection(f.file, f.id);
++    setLoading(null);
++    if (range) setSelection(range);
++    else setError(gt`Can’t read this file as UTF-8 text. The original is unchanged.`);
++  };
++  const replace = (file: ComposerFileAttachment, bytes: File) => {
++    if (!editable || !bytes.size) return;
++    const store = useComposerDraftStore.getState();
++    const current = store.getComposerDraft(target)?.files.find((entry) => entry.id === file.id);
++    const replacement: ComposerFileAttachment = {
++      type: "file",
++      id: randomUUID(),
++      file: bytes,
++      name: bytes.name,
++      mimeType: bytes.type || file.mimeType,
++      sizeBytes: bytes.size,
++      ...(file.source ? { source: file.source } : {}),
++    };
++    if (!current || !store.replaceLocalFile(target, file, replacement)) {
++      setError(gt`The attachment changed. Reopen the preview to try again.`);
++      return;
++    }
++    releaseDraftAttachment(current);
++    setSelection(null);
++    setError("");
++  };
++  const apply = () => {
++    if (!selected?.file || !excerpt || !selection) return;
++    const original = originals.get(selected.file) ?? selected.file;
++    const bytes = new File(
++      [excerpt],
++      original.name.slice(0, 180) +
++        ".lines-" +
++        Number(selection.first) +
++        "-" +
++        Number(selection.last) +
++        ".txt",
++      { type: "text/plain" },
++    );
++    originals.set(bytes, original);
++    replace(selected, bytes);
++  };
++  const countTokens = (n: number) => gt`~${{ count: number(n) }} tokens`;
++  return (
++    <div className="space-y-3 py-1">
++      <div className="flex items-center justify-between gap-2 text-sm font-medium">
++        <span className="inline-flex items-center gap-2">
++          <LayersIcon className="size-4" aria-hidden />
++          {gt`Context preview`}
++        </span>
++        <span className="text-xs text-muted-foreground">{gt`Next prompt`}</span>
++      </div>
++      <div className="flex flex-wrap items-center gap-2 text-base font-medium tabular-nums">
++        {next < total && (
++          <span className="text-muted-foreground line-through">{number(total)}</span>
++        )}
++        <span className="text-success-foreground">{countTokens(next)}</span>
++        {next < total && (
++          <span className="ms-auto text-xs font-normal text-muted-foreground">{gt`${{ reduction: new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 1 }).format(1 - next / total) }} smaller`}</span>
++        )}
++      </div>
++      <div className="flex h-1.5 overflow-hidden rounded-full bg-fill-active" aria-hidden>
++        <span
++          className="bg-info"
++          style={{ width: (100 * promptTokens) / Math.max(1, total) + "%" }}
++        />
++        <span
++          className="bg-success"
++          style={{ width: (100 * (next - promptTokens)) / Math.max(1, total) + "%" }}
++        />
++      </div>
++      <p className="text-xs leading-relaxed text-muted-foreground">{gt`Rough estimate for the prompt and text files if read in full. Excludes chat history, images and other context.`}</p>
++      <div className="space-y-1.5 text-sm">
++        <div className="flex items-center justify-between">
++          <span>{gt`Prompt`}</span>
++          <span className="text-xs text-muted-foreground">~{number(promptTokens)}</span>
++        </div>
++        {[...files, ...images].map((f) => {
++          const text = f.type === "file" && textAttachment(f);
++          const original = f.file && originals.get(f.file);
++          return (
++            <div key={f.id} className="flex items-center gap-2 border-t border-border/60 pt-1.5">
++              <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
++              <span className="min-w-0 flex-1 wrap-anywhere" dir="auto">
++                {f.name}
++              </span>
++              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
++                {text
++                  ? "~" + number(estimateTokens(f.sizeBytes))
++                  : formatAttachmentSize(f.sizeBytes, m, locale)}
++              </span>
++              {f.type === "file" && editable && original ? (
++                <Button
++                  size="xs"
++                  type="button"
++                  variant="ghost"
++                  onClick={() => replace(f, original)}
++                >
++                  <History aria-hidden />
++                  {gt`Restore`}
++                </Button>
++              ) : null}
++              {f.type === "file" &&
++              editable &&
++              text &&
++              f.file &&
++              !original &&
++              f.sizeBytes <= MAX_EXCERPT_BYTES ? (
++                <Button
++                  type="button"
++                  variant="outline"
++                  size="xs"
++                  disabled={loading !== null}
++                  aria-expanded={selection?.id === f.id}
++                  onClick={() => void choose(f)}
++                >
++                  {loading === f.id ? gt`Reading…` : gt`Lines`} <ChevronDown aria-hidden />
++                </Button>
++              ) : null}
++            </div>
++          );
++        })}
++      </div>
++      {selected && selection && (
++        <div className="space-y-2 border-t border-border/60 pt-3">
++          <p className="text-xs text-muted-foreground wrap-anywhere">
++            {selected.name} · {gt`${{ count: number(selection.count) }} lines`}
++          </p>
++          <div className="flex items-center gap-2">
++            <Input
++              type="number"
++              size="sm"
++              aria-label={gt`First line`}
++              min={1}
++              max={selection.count}
++              value={selection.first}
++              onChange={(event) => setSelection({ ...selection, first: event.target.value })}
++            />
++            <span className="text-xs text-muted-foreground">{gt`to`}</span>
++            <Input
++              type="number"
++              size="sm"
++              aria-label={gt`Last line`}
++              min={1}
++              max={selection.count}
++              value={selection.last}
++              onChange={(event) => setSelection({ ...selection, last: event.target.value })}
++            />
++          </div>
++          {excerpt ? (
++            <pre className="max-h-36 overflow-auto whitespace-pre-wrap rounded-lg bg-background p-2 font-mono text-xs wrap-anywhere">
++              {excerpt.slice(0, 6000)}
++              {excerpt.length > 6000 ? "…" : ""}
++            </pre>
++          ) : (
++            <p className="text-xs text-warning-foreground">{gt`Choose a valid line range.`}</p>
++          )}
++          <p className="text-xs leading-relaxed text-muted-foreground">{gt`Replaces this attachment in your draft. Restore the original before sending or reloading.`}</p>
++          <div className="flex justify-end gap-2">
++            <Button
++              type="button"
++              variant="ghost"
++              size="sm"
++              onClick={() => setSelection(null)}
++            >{gt`Keep full file`}</Button>
++            <Button
++              type="button"
++              size="sm"
++              disabled={!editable || !excerpt?.trim() || excerpt === selection.text}
++              onClick={apply}
++            >{gt`Use excerpt`}</Button>
++          </div>
++        </div>
++      )}
++      {error && (
++        <p className="text-xs text-destructive-foreground" role="alert">
++          {error}
++        </p>
++      )}
++    </div>
++  );
++}
++
++export function ContextPreview({ promptRef, ...props }: Props & { promptRef: RefObject<string> }) {
++  const gt = useGT();
++  const [promptBytes, setPromptBytes] = useState(0);
++  const compact = props.files.length === 0 && props.images.length === 0;
++  return (
++    <Popover
++      onOpenChange={(open) => {
++        if (open) setPromptBytes(new Blob([promptRef.current]).size);
++      }}
++    >
++      <SharedTooltipTrigger
++        disabled={!compact}
++        label={gt`Context preview`}
++        render={
++          <PopoverTrigger
++            render={
++              <Button
++                variant="ghost-muted"
++                size={compact ? "icon-sm" : "xs"}
++                type="button"
++                aria-label={gt`Context preview`}
++              />
++            }
++          />
++        }
++      >
++        <LayersIcon aria-hidden />
++        {!compact && gt`Context preview`}
++      </SharedTooltipTrigger>
++      <PopoverPopup
++        {...composerFloatingLayerProps}
++        align="start"
++        side="top"
++        width="lg"
++        aria-label={gt`Context preview`}
++        onKeyDown={(event) => {
++          if (event.key !== "Escape") event.stopPropagation();
++        }}
++      >
++        <ContextContents {...props} promptBytes={promptBytes} />
++      </PopoverPopup>
++    </Popover>
++  );
++}
 diff --git a/apps/web/src/components/chat/ExpandedImageDialog.tsx b/apps/web/src/components/chat/ExpandedImageDialog.tsx
 index 86d36eb8..8e9d056d 100644
 --- a/apps/web/src/components/chat/ExpandedImageDialog.tsx
@@ -1287,6 +3568,216 @@ index c32aa955..53844a45 100644
        src: image.src,
        name: image.name,
        mimeType: image.mimeType,
+diff --git a/apps/web/src/components/chat/FixHistoryCard.tsx b/apps/web/src/components/chat/FixHistoryCard.tsx
+new file mode 100644
+index 00000000..c6956f79
+--- /dev/null
++++ b/apps/web/src/components/chat/FixHistoryCard.tsx
+@@ -0,0 +1,204 @@
++import { use, useState } from "react";
++import { useGT, useMessages } from "gt-react";
++import {
++  turnItemDetailRevision,
++  turnItemNeedsDetailFetch,
++} from "@t3tools/client-runtime/work-log/item-detail";
++import { terminalOutputPlainText } from "@t3tools/shared/terminalOutput";
++import {
++  History,
++  CircleCheckIcon,
++  CircleXIcon,
++  FileDiff,
++  ChevronDown,
++  Columns2Icon,
++} from "~/classicIcons";
++import { useTurnItemDetail } from "../../state/queries";
++import { useEnvironmentQuery } from "../../state/query";
++import { orchestrationEnvironment } from "../../state/orchestration";
++import { formatDayAwareTimestamp } from "../../timestampFormat";
++import type { WorkLogEntry } from "../../session-logic";
++import { Button } from "../ui/button";
++import { useCommandOutputStreaming } from "./CommandOutputPanel";
++import { TimelineRowCtx } from "./timelineRowContext";
++import { firstChangedError, type FixPair } from "./fixHistory";
++
++// Read command bodies only after Compare logs. A server can omit both outputs
++// in the timeline; use its normal command stream or its per-item detail API.
++function useFixLog(entry: WorkLogEntry) {
++  const ctx = use(TimelineRowCtx);
++  const environmentId = ctx.activeThreadEnvironmentId;
++  const stream = useCommandOutputStreaming(environmentId);
++  const projected = entry.projectedItem!;
++  const input = { threadId: projected.sourceThreadId, itemId: projected.sourceItemId };
++  const item = projected.item;
++  const cached = item.type === "command_execution" ? item.output : undefined;
++  const fetchOutput = stream && cached === undefined;
++  const live = useEnvironmentQuery(
++    fetchOutput ? orchestrationEnvironment.v2.commandOutput({ environmentId, input }) : null,
++  );
++  const detail = useTurnItemDetail(
++    !fetchOutput && turnItemNeedsDetailFetch(item)
++      ? { environmentId, ...input, revision: turnItemDetailRevision(item) }
++      : null,
++  );
++  const full = detail.data?.item;
++  const text =
++    live.data?.output.text ?? (full?.type === "command_execution" ? full.output : cached);
++  return {
++    text: text ? terminalOutputPlainText(text) : "",
++    pending: live.isPending || detail.isPending,
++    error: live.error ?? detail.error,
++    truncated: live.data?.output.truncated,
++  };
++}
++
++function LogComparison({ pair }: { pair: FixPair }) {
++  const gt = useGT();
++  const first = useFixLog(pair.before);
++  const last = useFixLog(pair.after);
++  const changed =
++    pair.failed && first.text && last.text ? firstChangedError(first.text, last.text) : null;
++  const show = (label: string, log: typeof first, excerpt: string | undefined) => (
++    <div className="min-w-0 flex-1 rounded-lg bg-background/75 p-2">
++      <div className="mb-1 text-xs font-medium">{label}</div>
++      {excerpt && (
++        <p className="mb-2 max-h-20 overflow-auto font-mono text-xs text-warning-foreground wrap-anywhere">
++          {excerpt}
++        </p>
++      )}
++      {log.truncated && (
++        <p className="text-xs text-muted-foreground">{gt`Earlier output not shown`}</p>
++      )}
++      <pre className="max-h-56 overflow-auto whitespace-pre-wrap font-mono text-xs text-muted-foreground wrap-anywhere">
++        {log.text || log.error || (log.pending ? gt`Loading output…` : gt`No output available`)}
++      </pre>
++    </div>
++  );
++  return (
++    <div className="space-y-2 px-3 pb-3">
++      {changed && <div className="text-xs text-muted-foreground">{gt`First changed error`}</div>}
++      <div className="flex flex-col gap-2 sm:flex-row">
++        {show(gt`First run`, first, changed?.[0])}
++        {show(gt`Rerun`, last, changed?.[1])}
++      </div>
++    </div>
++  );
++}
++
++function FixAttempt({ pair }: { pair: FixPair }) {
++  const { onOpenToolDiff, timestampFormat } = use(TimelineRowCtx);
++  const gt = useGT();
++  const m = useMessages();
++  const [comparing, setComparing] = useState(false);
++  const clock = (entry: WorkLogEntry) => (
++    <time
++      className="ms-auto shrink-0 text-xs text-muted-foreground tabular-nums"
++      dateTime={entry.createdAt}
++    >
++      {formatDayAwareTimestamp(entry.createdAt, timestampFormat, undefined, undefined, m)}
++    </time>
++  );
++  const result = pair.after.projectedItem?.item;
++  const pass = result?.type === "command_execution" && result.exitCode === 0;
++  return (
++    <div className="border-t border-border/60 text-sm">
++      <div className="space-y-2.5 p-3">
++        <div className="flex items-center gap-2 text-destructive-foreground">
++          <CircleXIcon className="size-4 shrink-0" aria-hidden />
++          {gt`Command failed`}
++          {clock(pair.before)}
++        </div>
++        {pair.edits.map((edit) => {
++          const proj = edit.projectedItem!;
++          if (proj.item.type !== "file_change") return null;
++          const file = proj.item;
++          return (
++            <div key={edit.id} className="flex min-w-0 items-center gap-2">
++              <FileDiff className="size-4 shrink-0 text-info-foreground" aria-hidden />
++              <span className="min-w-0 wrap-anywhere">{file.fileName}</span>
++              {file.additions !== undefined && (
++                <span className="text-xs text-success">+{file.additions}</span>
++              )}
++              {file.deletions !== undefined && (
++                <span className="text-xs text-destructive">−{file.deletions}</span>
++              )}
++              {onOpenToolDiff && (
++                <Button
++                  type="button"
++                  variant="ghost-muted"
++                  size="xs"
++                  onClick={() =>
++                    onOpenToolDiff({
++                      threadId: proj.sourceThreadId,
++                      itemId: proj.sourceItemId,
++                      revision: turnItemDetailRevision(file),
++                    })
++                  }
++                >{gt`View patch`}</Button>
++              )}
++              {clock(edit)}
++            </div>
++          );
++        })}
++        <div className="flex items-center gap-2">
++          {pair.failed ? (
++            <CircleXIcon className="size-4 shrink-0 text-destructive" aria-hidden />
++          ) : (
++            <CircleCheckIcon className="size-4 shrink-0 text-success" aria-hidden />
++          )}
++          {pair.failed ? gt`Failed again` : pass ? gt`Passed on rerun` : gt`Rerun completed`}
++          {clock(pair.after)}
++        </div>
++        <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2">
++          <code className="min-w-0 truncate text-xs text-muted-foreground">
++            {pair.after.rawCommand ?? pair.after.command}
++          </code>
++          <Button
++            variant="ghost-muted"
++            size="xs"
++            type="button"
++            aria-expanded={comparing}
++            onClick={() => setComparing(!comparing)}
++          >
++            <Columns2Icon aria-hidden />
++            {comparing ? gt`Hide logs` : gt`Compare logs`}
++          </Button>
++        </div>
++      </div>
++      {comparing && <LogComparison pair={pair} />}
++    </div>
++  );
++}
++
++export function FixHistoryCard({ pairs }: { pairs: readonly FixPair[] }) {
++  const gt = useGT();
++  const [expanded, setExpanded] = useState(false);
++  const latest = pairs.at(-1);
++  if (!latest) return null;
++  return (
++    <div className="mt-3 overflow-hidden rounded-xl border border-border/60 bg-muted/25">
++      <button
++        type="button"
++        aria-expanded={expanded}
++        className="flex w-full cursor-pointer items-center gap-2 px-3 py-2.5 text-sm font-medium hover:bg-fill-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
++        onClick={() => setExpanded(!expanded)}
++      >
++        <History aria-hidden className="size-4" />
++        {gt`Fix history`}
++        <span className="ms-auto text-xs text-muted-foreground">
++          {pairs.length === 1
++            ? latest.failed
++              ? gt`Failed again`
++              : latest.after.projectedItem?.item.type === "command_execution" &&
++                  latest.after.projectedItem.item.exitCode === 0
++                ? gt`Passed on rerun`
++                : gt`Rerun completed`
++            : gt`${{ count: pairs.length }} reruns`}
++        </span>
++        <ChevronDown aria-hidden className={expanded ? "size-4 rotate-180" : "size-4"} />
++      </button>
++      {expanded && pairs.map((pair) => <FixAttempt key={pair.after.id} pair={pair} />)}
++    </div>
++  );
++}
 diff --git a/apps/web/src/components/chat/MessageCopyButton.tsx b/apps/web/src/components/chat/MessageCopyButton.tsx
 index 66bad5a0..dca29896 100644
 --- a/apps/web/src/components/chat/MessageCopyButton.tsx
@@ -1394,6 +3885,51 @@ index 66bad5a0..dca29896 100644
 +    </SharedTooltipTrigger>
 +  );
 +}
+diff --git a/apps/web/src/components/chat/MessagesTimeline.logic.ts b/apps/web/src/components/chat/MessagesTimeline.logic.ts
+index e275c95c..110f4cac 100644
+--- a/apps/web/src/components/chat/MessagesTimeline.logic.ts
++++ b/apps/web/src/components/chat/MessagesTimeline.logic.ts
+@@ -1,3 +1,4 @@
++import { fixHistoryByRun, sameFixHistory, type FixPair } from "./fixHistory";
+ import * as DateTime from "effect/DateTime";
+ import { type M, mSource, msg, plural, part } from "gt-react";
+ import {
+@@ -672,6 +673,7 @@ type MessagesTimelineRowContent =
+       createdAt: string;
+       message: ChatMessage;
+       projectedItem?: OrchestrationV2ProjectedTurnItem;
++      fixHistory?: readonly FixPair[] | undefined;
+       showAssistantMeta: boolean;
+       /** The footer moved to an assistant-meta row below this run's trailing rows. */
+       assistantMetaBelow?: boolean;
+@@ -1938,6 +1940,7 @@ export function deriveMessagesTimelineRows(
+   resolve: MessageResolver = mSource,
+ ): MessagesTimelineRow[] {
+   const timelineEntries = timelineRowEntries(input);
++  const fixHistory = fixHistoryByRun(timelineEntries);
+   const embeddedResultRunIds = new Set<RunId>();
+   for (const entry of timelineEntries) {
+     if ((entry.kind === "html-render" || entry.kind === "mcp-app") && entry.runId !== null) {
+@@ -2821,6 +2824,11 @@ export function deriveMessagesTimelineRows(
+       ...(timelineEntry.projectedItem === undefined
+         ? {}
+         : { projectedItem: timelineEntry.projectedItem }),
++      ...(showAssistantMeta &&
++      timelineEntry.message.runId &&
++      fixHistory.has(timelineEntry.message.runId)
++        ? { fixHistory: fixHistory.get(timelineEntry.message.runId) }
++        : {}),
+       showAssistantMeta,
+       suppressEmptyResponse:
+         timelineEntry.message.role === "assistant" &&
+@@ -3482,6 +3490,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
+       return (
+         a.message === bm.message &&
+         a.projectedItem === bm.projectedItem &&
++        sameFixHistory(a.fixHistory, bm.fixHistory) &&
+         a.showAssistantMeta === bm.showAssistantMeta &&
+         a.assistantMetaBelow === bm.assistantMetaBelow &&
+         a.suppressEmptyResponse === bm.suppressEmptyResponse &&
 diff --git a/apps/web/src/components/chat/MessagesTimeline.tsx b/apps/web/src/components/chat/MessagesTimeline.tsx
 index cb212e16..b9f60179 100644
 --- a/apps/web/src/components/chat/MessagesTimeline.tsx
@@ -1862,10 +4398,15 @@ index 9177acac..964ef11f 100644
            {card}
          </aside>
 diff --git a/apps/web/src/components/chat/TimelineAssistantRows.tsx b/apps/web/src/components/chat/TimelineAssistantRows.tsx
-index b02e634d..a76954fd 100644
+index b02e634d..f33f989f 100644
 --- a/apps/web/src/components/chat/TimelineAssistantRows.tsx
 +++ b/apps/web/src/components/chat/TimelineAssistantRows.tsx
-@@ -25,7 +25,7 @@ import { ProposedPlanCard } from "./ProposedPlanCard";
+@@ -1,3 +1,4 @@
++import { FixHistoryCard } from "./FixHistoryCard";
+ import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
+ import {
+   clearReadAloudHover,
+@@ -25,7 +26,7 @@ import { ProposedPlanCard } from "./ProposedPlanCard";
  import { HtmlRenderFrame } from "./HtmlRenderFrame";
  import { McpAppFrame } from "./McpAppFrame";
  import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
@@ -1874,7 +4415,17 @@ index b02e634d..a76954fd 100644
  import { AssistantCitationSource } from "./AssistantCitationSource";
  import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
  import { cn } from "~/lib/utils";
-@@ -310,6 +310,7 @@ function AssistantMessageMeta({
+@@ -118,6 +119,9 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
+             <AssistantStatusBadge status="interrupted" />
+           </div>
+         ) : null}
++        {row.fixHistory && ctx.threadRef && !ctx.turnItemSource ? (
++          <FixHistoryCard pairs={row.fixHistory} />
++        ) : null}
+         {row.showAssistantMeta ? (
+           <AssistantMessageMeta
+             className="mt-1.5"
+@@ -310,6 +314,7 @@ function AssistantMessageMeta({
            {formatDayAwareTimestamp(message.updatedAt, ctx.timestampFormat, undefined, undefined, m)}
          </SharedTooltipTrigger>
        )}
@@ -2070,6 +4621,168 @@ index d6e23356..fb2aa604 100644
          data-user-message-bubble=""
        >
          {/* Outside the fold so a collapsed message still has a heading to navigate to. */}
+diff --git a/apps/web/src/components/chat/contextPreviewLogic.ts b/apps/web/src/components/chat/contextPreviewLogic.ts
+new file mode 100644
+index 00000000..d48dec26
+--- /dev/null
++++ b/apps/web/src/components/chat/contextPreviewLogic.ts
+@@ -0,0 +1,48 @@
++import type { ComposerFileAttachment } from "../../composerDraftStore";
++
++// A deliberately coarse text estimate, not provider-reported usage.
++export const estimateTokens = (bytes: number) => Math.ceil(bytes / 4);
++export function textAttachment(file: ComposerFileAttachment) {
++  return (
++    /^text\//iu.test(file.mimeType) ||
++    /\.(?:log|txt|md|mdx|[cm]?[jt]sx?|py|rs|go|rb|jsonl?|csv|tsv|html?|css|ya?ml|toml|xml|sh|sql|svelte|vue|diff|patch)$/iu.test(
++      file.name,
++    )
++  );
++}
++
++// Keep every original line ending the selected lines own.
++export function excerptRange(text: string, start: number, end: number) {
++  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start)
++    return null;
++  let i = 1,
++    offset = 0;
++  while (i < start) {
++    const next = text.indexOf("\n", offset);
++    if (next < 0) return null;
++    offset = next + 1;
++    i++;
++  }
++  const first = offset;
++  while (i <= end) {
++    const next = text.indexOf("\n", offset);
++    if (next < 0) return i === end && offset < text.length ? text.slice(first) : null;
++    offset = next + 1;
++    i++;
++  }
++  return text.slice(first, offset);
++}
++
++export function initialLines(text: string) {
++  let count = text.endsWith("\n") ? 0 : 1;
++  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) count++;
++  const failure = text.search(
++    /\b(?:fail(?:ed|ure)?|fatal|errors?|exception|panic|assertionerror|typeerror)\b/i,
++  );
++  let line = 1;
++  if (failure >= 0) {
++    for (let i = text.indexOf("\n"); i !== -1 && i < failure; i = text.indexOf("\n", i + 1)) line++;
++  }
++  const start = Math.max(1, line - 3);
++  return { start, end: Math.min(count, start + 27), count };
++}
+diff --git a/apps/web/src/components/chat/fixHistory.ts b/apps/web/src/components/chat/fixHistory.ts
+new file mode 100644
+index 00000000..57229dd3
+--- /dev/null
++++ b/apps/web/src/components/chat/fixHistory.ts
+@@ -0,0 +1,102 @@
++import type { RunId, ThreadId } from "@t3tools/contracts";
++import { workEntryDisplayIndicatesToolFailure } from "@t3tools/client-runtime/work-log/presentation";
++import type { TimelineEntry, WorkLogEntry } from "../../session-logic";
++
++export interface FixPair {
++  readonly before: WorkLogEntry;
++  readonly after: WorkLogEntry;
++  readonly edits: readonly WorkLogEntry[];
++  readonly failed: boolean;
++}
++
++// Streaming message replacements reuse existing rows. A disclosure can still
++// rebuild the whole timeline with the same entries; cache only while they live.
++const projectedFixes = new WeakMap<readonly TimelineEntry[], Map<RunId, FixPair[]>>();
++// The projection supplies a source thread, not a shell cwd. Never normalize
++// arguments, infer success from output, or pair different source threads.
++export function fixHistoryByRun(entries: readonly TimelineEntry[]) {
++  const cached = projectedFixes.get(entries);
++  if (cached) return cached;
++  const history = new Map<RunId, FixPair[]>();
++  const pending = new Map<
++    ThreadId,
++    { failed: Map<string, { entry: WorkLogEntry; offset: number }>; edits: WorkLogEntry[] }
++  >();
++  for (const row of entries) {
++    if (row.kind !== "work" || row.attempt?.status === "superseded") continue;
++    const { entry } = row;
++    const projected = entry.projectedItem;
++    if (!projected) continue;
++    const { item, sourceThreadId } = projected;
++    const current = pending.get(sourceThreadId);
++    if (item.type === "file_change" && item.status === "completed") {
++      if (current?.failed.size) current.edits.push(entry);
++      continue;
++    }
++    if (item.type !== "command_execution" || !item.input || item.monitor || !item.runId) continue;
++    const key = item.input;
++    const previous = current?.failed.get(key);
++    if (item.status !== "completed" && item.status !== "failed") {
++      current?.failed.delete(key);
++      continue;
++    }
++    const failed = item.status === "failed" || workEntryDisplayIndicatesToolFailure(entry);
++    if (previous && current && previous.entry.id !== entry.id) {
++      const pairs = history.get(item.runId) ?? [];
++      pairs.push({
++        before: previous.entry,
++        after: entry,
++        failed,
++        edits: current.edits.slice(previous.offset),
++      });
++      history.set(item.runId, pairs);
++    }
++    if (failed) {
++      const source = current ?? { failed: new Map(), edits: [] };
++      source.failed.set(key, { entry, offset: source.edits.length });
++      pending.set(sourceThreadId, source);
++    } else if (previous) current?.failed.delete(key);
++  }
++  projectedFixes.set(entries, history);
++  return history;
++}
++
++export function sameFixHistory(
++  a: readonly FixPair[] | undefined,
++  b: readonly FixPair[] | undefined,
++) {
++  return (
++    a === b ||
++    (!!a &&
++      a.length === b?.length &&
++      a.every((p, i) => {
++        const other = b[i];
++        return (
++          other &&
++          p.before === other.before &&
++          p.after === other.after &&
++          p.edits.length === other.edits.length &&
++          p.edits.every((edit, j) => edit === other.edits[j])
++        );
++      }))
++  );
++}
++
++function errors(output: string) {
++  return output
++    .split(/\r?\n/)
++    .filter((line) =>
++      /\b(?:errors?|fail(ed)?|failure|fatal|panic|exception|assertionerror|typeerror|expected|received)\b/i.test(
++        line,
++      ),
++    )
++    .slice(0, 80);
++}
++export function firstChangedError(before: string, after: string) {
++  const a = errors(before),
++    b = errors(after);
++  for (let i = 0; i < Math.max(a.length, b.length); i++) {
++    if (a[i] !== b[i]) return [a[i], b[i]] as const;
++  }
++  return null;
++}
 diff --git a/apps/web/src/components/chat/timelineMinimapItems.ts b/apps/web/src/components/chat/timelineMinimapItems.ts
 index 211eff3c..884487f8 100644
 --- a/apps/web/src/components/chat/timelineMinimapItems.ts
@@ -2234,6 +4947,326 @@ index d99cf063..ae953c2c 100644
        onToggleRightPanel={toggleRightPanel}
      />
    );
+diff --git a/apps/web/src/components/recentThreads/RecentThreadSwitcher.tsx b/apps/web/src/components/recentThreads/RecentThreadSwitcher.tsx
+index 3c9ee6a5..cc7ce957 100644
+--- a/apps/web/src/components/recentThreads/RecentThreadSwitcher.tsx
++++ b/apps/web/src/components/recentThreads/RecentThreadSwitcher.tsx
+@@ -1,3 +1,4 @@
++import { ThreadSwitchPreview } from "./ThreadSwitchPreview";
+ import { RegistryContext, useAtomValue } from "@effect/atom-react";
+ import {
+   parseScopedThreadKey,
+@@ -290,35 +291,44 @@ function RecentThreadList(props: {
+     >
+       {/* Pressing on the list keeps focus where it was. */}
+       <CommandOverlayPopup
++        className="md:max-w-4xl"
+         onPointerDown={(event) => {
+           event.preventDefault();
+           event.stopPropagation();
+         }}
+       >
+-        <div className="flex min-h-0 flex-col p-2">
+-          <CommandListHeading id={headingId}>
+-            <T>Recent threads</T>
+-          </CommandListHeading>
+-          <div
+-            role="listbox"
+-            aria-labelledby={headingId}
+-            className="min-h-0 overflow-y-auto overscroll-contain"
+-          >
+-            {open.order.map((key, index) => (
+-              <RecentThreadRow
+-                key={key}
+-                threadKey={key}
+-                index={index}
+-                view={props.view}
+-                projectByKey={projectByKey}
+-                environmentLabelById={environmentLabelById}
+-                environmentMachineById={environmentMachineById}
+-                providerEntriesByEnvironment={providerEntriesByEnvironment}
+-                liveRegion={props.liveRegion}
+-                dispatch={props.dispatch}
+-              />
+-            ))}
++        <div className="flex min-h-0 flex-1">
++          <div className="flex min-h-0 min-w-0 flex-1 flex-col p-2">
++            <CommandListHeading id={headingId}>
++              <T>Recent threads</T>
++            </CommandListHeading>
++            <div
++              role="listbox"
++              aria-labelledby={headingId}
++              className="min-h-0 overflow-y-auto overscroll-contain"
++            >
++              {open.order.map((key, index) => (
++                <RecentThreadRow
++                  key={key}
++                  threadKey={key}
++                  index={index}
++                  view={props.view}
++                  projectByKey={projectByKey}
++                  environmentLabelById={environmentLabelById}
++                  environmentMachineById={environmentMachineById}
++                  providerEntriesByEnvironment={providerEntriesByEnvironment}
++                  liveRegion={props.liveRegion}
++                  dispatch={props.dispatch}
++                />
++              ))}
++            </div>
+           </div>
++          {open.order[open.highlight] && (
++            <ThreadSwitchPreview
++              key={open.order[open.highlight]}
++              threadKey={open.order[open.highlight]!}
++            />
++          )}
+         </div>
+         <CommandFooter>
+           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+diff --git a/apps/web/src/components/recentThreads/ThreadSwitchPreview.tsx b/apps/web/src/components/recentThreads/ThreadSwitchPreview.tsx
+new file mode 100644
+index 00000000..72e7a648
+--- /dev/null
++++ b/apps/web/src/components/recentThreads/ThreadSwitchPreview.tsx
+@@ -0,0 +1,45 @@
++import { deadlineAfter } from "@t3tools/client-runtime/clock";
++import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
++import { AuthOrchestrationReadScope } from "@t3tools/contracts";
++import { T } from "gt-react";
++import { useState } from "react";
++import { PencilIcon } from "~/classicIcons";
++import { useThreadHasUnsentDraft } from "~/composerDraftStore";
++import { useDeadlinePassed } from "~/hooks/useDeadline";
++import { useMediaQuery } from "~/hooks/useMediaQuery";
++import { useQuietThreadShell } from "~/state/entities";
++import { useEnvironmentScope } from "~/state/session";
++import { ThreadPeek } from "../sidebar/SidebarThreadRow";
++
++// The switcher keeps focus on the original thread. Only mount the highlighted
++// conversation after a brief rest so cycling through a long list stays cheap.
++export function ThreadSwitchPreview({ threadKey }: { threadKey: string }) {
++  const ref = parseScopedThreadKey(threadKey);
++  const enabled = useMediaQuery("(min-width: 768px)");
++  const allowed = useEnvironmentScope(ref?.environmentId ?? null, AuthOrchestrationReadScope);
++  const [deadline] = useState(() => deadlineAfter(115));
++  const ready = useDeadlinePassed(deadline);
++  const thread = useQuietThreadShell(enabled && allowed ? ref : null);
++  const draft = useThreadHasUnsentDraft(enabled && allowed && ready ? ref : null);
++  if (!enabled || !thread || thread.archivedAt) return null;
++  return (
++    <aside
++      className="m-2 ms-0 flex w-[44%] min-w-0 flex-col justify-center overflow-y-auto rounded-xl border border-border/70 bg-background/75 px-5 py-3"
++      aria-hidden
++    >
++      {ready ? (
++        <ThreadPeek thread={thread} onReply={undefined} />
++      ) : (
++        <p dir="auto" className="truncate text-sm text-muted-foreground">
++          {thread.title}
++        </p>
++      )}
++      {draft && (
++        <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
++          <PencilIcon className="size-3.5" />
++          <T>Draft saved in this thread</T>
++        </div>
++      )}
++    </aside>
++  );
++}
+diff --git a/apps/web/src/components/runReview.logic.ts b/apps/web/src/components/runReview.logic.ts
+new file mode 100644
+index 00000000..d5330f97
+--- /dev/null
++++ b/apps/web/src/components/runReview.logic.ts
+@@ -0,0 +1,186 @@
++import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
++import type { FileDiffMetadata } from "@pierre/diffs/types";
++import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
++import { turnDiffSections } from "@t3tools/client-runtime/state/thread-repositories";
++import {
++  CHECKPOINT_DIFF_TRUNCATED_MARKER,
++  type OrchestrationGetTurnDiffResult,
++  type OrchestrationV2ProjectedTurnItem,
++  type RunId,
++} from "@t3tools/contracts";
++
++import { isImageAttachment } from "../types";
++
++type Thread = EnvironmentThreadShell;
++
++// Scan recency order once. Groups are the best first guess for parallel runs.
++export function defaultPair(
++  threads: readonly Thread[],
++  shared = false,
++): readonly [Thread, Thread] | null {
++  if (shared) {
++    const active = threads.filter((thread) => thread.runtime?.activeRunId != null);
++    const checkouts = new Map<string, Thread>();
++    for (const thread of active) {
++      const key = JSON.stringify([thread.environmentId, thread.projectId, thread.worktreePath]);
++      const other = checkouts.get(key);
++      if (other) return [other, thread];
++      checkouts.set(key, thread);
++    }
++    const running = defaultPair(active);
++    if (
++      running &&
++      running[0].environmentId === running[1].environmentId &&
++      running[0].projectId === running[1].projectId
++    )
++      return running;
++  }
++  const first = new Map<string, Thread>();
++  let near: readonly [Thread, Thread] | null = null;
++  for (const thread of threads) {
++    const project = JSON.stringify([thread.environmentId, thread.projectId]);
++    const sibling = first.get(project);
++    if (sibling && !near) near = [sibling, thread];
++    if (!sibling) first.set(project, thread);
++    if (!thread.group) continue;
++    const key = JSON.stringify([project, thread.group.id]);
++    const grouped = first.get(key);
++    if (grouped) return [grouped, thread];
++    first.set(key, thread);
++  }
++  return near ?? (threads[0] && threads[1] ? [threads[0], threads[1]] : null);
++}
++
++// Count commands, never infer numbers of tests from prose or persisted output.
++const CHECK_COMMAND =
++  /(?:^|&&|;|\n)\s*(?:(?:npm|pnpm|yarn|bun|vp|cargo|go|make|dotnet|deno)\s+(?:run\s+)?(?:test(?::\S+)?|check(?::\S+)?|typecheck|lint)|(?:(?:npx|pnpm|bunx|python3? -m)\s+)?(?:tsc|vitest|jest|pytest|playwright test|eslint|oxlint))(?=\s|$|;|&&)/i;
++
++export function runEvidence(items: readonly OrchestrationV2ProjectedTurnItem[], runId: RunId) {
++  const paths = new Set<string>();
++  const checks: { id: string; passed: boolean }[] = [];
++  let prompt: string | null = null;
++  let reply: string | null = null;
++  let imageId: string | null = null;
++  for (const { item } of items) {
++    if (item.runId !== runId) continue;
++    if (item.type === "user_message" && prompt === null) prompt = item.text;
++    if (item.type === "assistant_message" && !item.streaming) {
++      if (item.text.trim()) reply = item.text;
++      imageId = item.attachments?.find(isImageAttachment)?.id ?? imageId;
++    }
++    if (item.type === "file_change" && item.status === "completed") {
++      if (item.changes?.length) for (const change of item.changes) paths.add(change.path);
++      else if (item.fileName) paths.add(item.fileName);
++    }
++    if (
++      item.type === "command_execution" &&
++      !item.monitor &&
++      (item.status === "completed" || item.status === "failed") &&
++      CHECK_COMMAND.test(item.input)
++    ) {
++      if (item.status === "failed" || item.outputIndicatesFailure)
++        checks.push({ id: item.id, passed: false });
++      else if (typeof item.exitCode === "number")
++        checks.push({ id: item.id, passed: item.exitCode === 0 });
++    }
++  }
++  return { paths, checks, reply, prompt, imageId };
++}
++
++export const reviewFileKey = (repository: string | null, path: string) =>
++  JSON.stringify([repository, path]);
++
++export function checkpointFiles(diff: OrchestrationGetTurnDiffResult) {
++  const files = new Map<string, FileDiffMetadata>();
++  for (const section of turnDiffSections(diff, "")) {
++    // Truncated patches can end halfway through an edit. Don't claim their lines match.
++    if (section.diff.endsWith(CHECKPOINT_DIFF_TRUNCATED_MARKER)) continue;
++    try {
++      for (const patch of parsePatchFiles(section.diff)) {
++        for (const file of patch.files) {
++          files.set(reviewFileKey(section.repositoryPath, file.name), file);
++        }
++      }
++    } catch {
++      // File summaries still work for unsupported patch formats.
++    }
++  }
++  return files;
++}
++
++interface Span {
++  start: number;
++  end: number;
++  after?: true;
++}
++
++// Coordinates are in the original blob. A pure insertion occupies the gap
++// after a line, not the line itself. Do not treat shared context as an edit.
++export function runRanges(file: FileDiffMetadata) {
++  const spans: Span[] = [];
++  for (const hunk of file.hunks) {
++    let original = hunk.deletionStart;
++    for (const part of hunk.hunkContent) {
++      if (part.type === "context") {
++        original += part.lines;
++        continue;
++      }
++      if (part.deletions === 0) {
++        const gap = hunk.deletionCount === 0 ? original : original - 1;
++        spans.push({ start: gap, end: gap, after: true });
++      } else {
++        spans.push({ start: original, end: original + part.deletions - 1 });
++        original += part.deletions;
++      }
++    }
++  }
++  return spans;
++}
++
++export function compareRunFiles(
++  left: FileDiffMetadata | undefined,
++  right: FileDiffMetadata | undefined,
++): Span[] | null {
++  if (
++    !left ||
++    !right ||
++    !left.prevObjectId ||
++    left.prevObjectId !== right.prevObjectId ||
++    /^0+$/.test(left.prevObjectId) ||
++    !left.hunks.length ||
++    !right.hunks.length
++  )
++    return null;
++  const a = runRanges(left),
++    b = runRanges(right),
++    shared: Span[] = [];
++  let i = 0,
++    j = 0;
++  while (i < a.length && j < b.length) {
++    const x = a[i]!,
++      y = b[j]!;
++    if (x.after && y.after && x.start === y.start) shared.push(x);
++    if (!x.after && !y.after) {
++      const start = Math.max(x.start, y.start),
++        end = Math.min(x.end, y.end);
++      if (start <= end) shared.push({ start, end });
++    }
++    // Sort insertions immediately after the corresponding original line.
++    const delta = x.end - y.end + ((x.after ? 1 : 0) - (y.after ? 1 : 0)) * 0.5;
++    if (delta <= 0) i++;
++    if (delta >= 0) j++;
++  }
++  return shared;
++}
++
++export function originalExcerpt(file: FileDiffMetadata, span: Span) {
++  const hunk = file.hunks.find(
++    (h) => h.deletionStart <= span.start && span.start < h.deletionStart + h.deletionCount,
++  );
++  if (!hunk) return "";
++  const offset = hunk.deletionLineIndex + span.start - hunk.deletionStart;
++  return file.deletionLines
++    .slice(offset, offset + Math.min(8, span.end - span.start + 1))
++    .map((line, index) => String(span.start + index) + "  " + line.trimEnd().slice(0, 360))
++    .join("\n");
++}
 diff --git a/apps/web/src/components/settings/ProjectWorktreeLayoutSettings.tsx b/apps/web/src/components/settings/ProjectWorktreeLayoutSettings.tsx
 index dd23ea1f..5d6fd833 100644
 --- a/apps/web/src/components/settings/ProjectWorktreeLayoutSettings.tsx
@@ -2611,7 +5644,7 @@ index 86099e14..6d535f6a 100644
      />
    );
 diff --git a/apps/web/src/components/sidebar/SidebarChrome.tsx b/apps/web/src/components/sidebar/SidebarChrome.tsx
-index 8597f157..a56941e7 100644
+index 8597f157..d17c2c6e 100644
 --- a/apps/web/src/components/sidebar/SidebarChrome.tsx
 +++ b/apps/web/src/components/sidebar/SidebarChrome.tsx
 @@ -1,7 +1,20 @@
@@ -2680,7 +5713,7 @@ index 8597f157..a56941e7 100644
              {icon}
            </SidebarMenuButton>
          }
-@@ -157,7 +184,98 @@ interface SidebarHistoryShelfProps {
+@@ -157,7 +184,101 @@ interface SidebarHistoryShelfProps {
    onRevealShelf: (shelf: SidebarHistoryShelf) => void;
  }
  
@@ -2729,45 +5762,48 @@ index 8597f157..a56941e7 100644
 +  const closeModal = useCloseAppModal();
 +  const [pending, setPending] = useState(false);
 +  const opening = useRef(false);
-+  const open = async () => {
++  const launch = async () => {
++    closeSidebar();
++    if (!threadRef || !canOpenLinksInApp(threadRef)) {
++      await openExternal(GITHUB_URL);
++      return;
++    }
++    if (modalOpen) void closeModal();
++    const panels = useRightPanelStore.getState();
++    const tabId = githubTab(threadRef);
++    if (tabId) {
++      setActivePreviewTab(threadRef, tabId);
++      panels.openBrowser(threadRef, tabId);
++    } else {
++      const result = await openUrlInPreview({ threadRef, url: GITHUB_URL, openPreview });
++      if (result._tag === "Failure") {
++        if (!isAtomCommandInterrupted(result))
++          toastManager.add({ type: "error", title: gt`Could not open GitHub` });
++        return;
++      }
++    }
++    dockFloatingPreviewInPanel(threadRef);
++    panels.setMaximized(threadRef, true);
++  };
++  const open = () => {
 +    if (opening.current) return;
 +    opening.current = true;
 +    setPending(true);
-+    try {
-+      closeSidebar();
-+      if (!threadRef || !canOpenLinksInApp(threadRef)) {
-+        await openExternal(GITHUB_URL);
-+        return;
-+      }
-+      if (modalOpen) void closeModal();
-+      const panels = useRightPanelStore.getState();
-+      const tabId = githubTab(threadRef);
-+      if (tabId) {
-+        setActivePreviewTab(threadRef, tabId);
-+        panels.openBrowser(threadRef, tabId);
-+      } else {
-+        const result = await openUrlInPreview({ threadRef, url: GITHUB_URL, openPreview });
-+        if (result._tag === "Failure") {
-+          if (!isAtomCommandInterrupted(result))
-+            toastManager.add({ type: "error", title: gt`Could not open GitHub` });
-+          return;
-+        }
-+      }
-+      dockFloatingPreviewInPanel(threadRef);
-+      panels.setMaximized(threadRef, true);
-+    } catch {
-+      toastManager.add({ type: "error", title: gt`Could not open GitHub` });
-+    } finally {
-+      opening.current = false;
-+      setPending(false);
-+    }
++    void launch()
++      .catch(() => {
++        toastManager.add({ type: "error", title: gt`Could not open GitHub` });
++      })
++      .finally(() => {
++        opening.current = false;
++        setPending(false);
++      });
 +  };
 +  return (
 +    <SidebarUtilityItem
 +      icon={<GitHubIcon aria-hidden />}
 +      label="GitHub"
 +      pending={pending}
-+      onClick={() => void open()}
++      onClick={open}
 +    />
 +  );
 +}
@@ -2780,7 +5816,7 @@ index 8597f157..a56941e7 100644
    const navigate = useNavigate();
    const navigateToMainApp = useNavigateToMainApp();
    const gt = useGT();
-@@ -230,6 +348,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
+@@ -230,6 +351,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
              label={gt`Settings`}
              onClick={handleSettingsClick}
            />
@@ -2788,7 +5824,7 @@ index 8597f157..a56941e7 100644
            {pullRequestsSupported && !hiddenEntries.includes("pullRequests") ? (
              <SidebarUtilityItem
                icon={<PullRequestGlyph.pullRequest />}
-@@ -283,14 +402,15 @@ function usePublishHistoryShelves({
+@@ -283,14 +405,15 @@ function usePublishHistoryShelves({
  
  export const SidebarChromeFooter = memo(function SidebarChromeFooter({
    isElectron,
@@ -2808,7 +5844,7 @@ index 8597f157..a56941e7 100644
      </SidebarFooter>
    );
 diff --git a/apps/web/src/components/sidebar/SidebarThreadRow.tsx b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
-index fbbb9c99..6e2cbcaa 100644
+index fbbb9c99..901a13aa 100644
 --- a/apps/web/src/components/sidebar/SidebarThreadRow.tsx
 +++ b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
 @@ -1,3 +1,18 @@
@@ -2888,7 +5924,7 @@ index fbbb9c99..6e2cbcaa 100644
  import { Kbd } from "../ui/kbd";
  import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
  import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-@@ -314,7 +345,344 @@ export function SidebarProviderStack(props: {
+@@ -314,7 +345,375 @@ export function SidebarProviderStack(props: {
    );
  }
  
@@ -2923,9 +5959,11 @@ index fbbb9c99..6e2cbcaa 100644
 +function QuickAnswer({
 +  thread,
 +  request,
++  onSent,
 +}: {
 +  thread: SidebarThreadSummary;
 +  request: ThreadPendingUserInput;
++  onSent?: (() => void) | undefined;
 +}) {
 +  const gt = useGT();
 +  const question = request.questions[0]!;
@@ -2957,6 +5995,7 @@ index fbbb9c99..6e2cbcaa 100644
 +      });
 +      if (result._tag === "Success") {
 +        setState("sent");
++        onSent?.();
 +        return;
 +      }
 +    } catch {
@@ -3039,10 +6078,30 @@ index fbbb9c99..6e2cbcaa 100644
 +}
 +
 +// The tooltip only offers a handoff. Editing happens in a stable, click-open popover.
-+function PeekQuestion({ thread, onReply }: { thread: SidebarThreadSummary; onReply?: () => void }) {
++export function canQuickReply(thread: SidebarThreadSummary) {
++  const pending = thread.source?.pendingRuntimeRequest;
++  return (
++    thread.hasPendingUserInput &&
++    !thread.hasPendingApprovals &&
++    thread.pendingSubagentRequest !== "approval" &&
++    !pending?.userOnly &&
++    (!pending || pending.kind === "user_input") &&
++    !thread.pendingBackgroundTasks.some((task) => task.needsUserAction)
++  );
++}
++export function PeekQuestion({
++  thread,
++  onReply,
++  onSent,
++}: {
++  thread: SidebarThreadSummary;
++  onReply?: () => void;
++  onSent?: () => void;
++}) {
 +  const gt = useGT();
 +  const ref = scopeThreadRef(thread.environmentId, thread.id);
 +  const canRead = useEnvironmentScope(thread.environmentId, AuthOrchestrationReadScope);
++  const canOperate = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
 +  const projection = useQuietThreadProjection(canRead ? ref : null)?.projection;
 +  const status = useThreadStatus(canRead ? ref : null);
 +  const pending =
@@ -3051,8 +6110,15 @@ index fbbb9c99..6e2cbcaa 100644
 +    pending?.userInputs.length === 1 && !pending.approvals.length ? pending.userInputs[0] : null;
 +  if (
 +    !canRead ||
++    !canOperate ||
++    !canQuickReply(thread) ||
 +    status !== "live" ||
 +    !request ||
++    (thread.source?.pendingRuntimeRequest &&
++      thread.source.pendingRuntimeRequest.id !== request.requestId) ||
++    projection?.turnItems.some(
++      (item) => item.type === "secret_request" && item.secretStatus === "pending",
++    ) ||
 +    request.responseCapability === "not_resumable" ||
 +    request.questions.length !== 1 ||
 +    request.questions[0]?.initialAnswer !== undefined ||
@@ -3079,13 +6145,14 @@ index fbbb9c99..6e2cbcaa 100644
 +      key={JSON.stringify([thread.environmentId, thread.id, request.requestId])}
 +      thread={thread}
 +      request={request}
++      onSent={onSent}
 +    />
 +  );
 +}
 +
 +// Only mounted in the open preview. Reuse the same detail atoms as the timeline
 +// without mounting a visit tracker or subscribing each sidebar row to messages.
-+function ThreadPeek({
++export function ThreadPeek({
 +  thread,
 +  onReply,
 +}: {
@@ -3233,7 +6300,7 @@ index fbbb9c99..6e2cbcaa 100644
    thread,
    projectDisplayName,
    environmentLabel,
-@@ -343,7 +711,9 @@ function SidebarThreadTooltip({
+@@ -343,7 +742,9 @@ function SidebarThreadTooltip({
    } | null;
    terminalStatus: TerminalStatusIndicator | null;
    terminalProcessCount: number;
@@ -3243,7 +6310,7 @@ index fbbb9c99..6e2cbcaa 100644
    const driverKind = providerEntry?.driverKind ?? null;
    const worktreePath = thread.worktreePath?.trim();
    const previousProviderNames = thread.providerInstanceHistory
-@@ -357,6 +727,7 @@ function SidebarThreadTooltip({
+@@ -357,6 +758,7 @@ function SidebarThreadTooltip({
        <ThreadHoverCard
          compact
          title={thread.title}
@@ -3251,7 +6318,7 @@ index fbbb9c99..6e2cbcaa 100644
          footer={
            supportsMultiplePullRequests && thread.pullRequests.length > 0 ? (
              <div className="border-t border-border/50 mt-0.5 pt-1.5 text-xs text-muted-foreground">
-@@ -456,6 +827,9 @@ function SidebarThreadTooltip({
+@@ -456,6 +858,9 @@ function SidebarThreadTooltip({
    );
  }
  
@@ -3261,7 +6328,7 @@ index fbbb9c99..6e2cbcaa 100644
  function SnoozeMenuButton(props: {
    open: boolean;
    onOpenChange: (open: boolean) => void;
-@@ -484,10 +858,10 @@ function SnoozeMenuButton(props: {
+@@ -484,10 +889,10 @@ function SnoozeMenuButton(props: {
                  onClick={(event) => event.stopPropagation()}
                  onDoubleClick={(event) => event.stopPropagation()}
                  className={cn(
@@ -3274,7 +6341,7 @@ index fbbb9c99..6e2cbcaa 100644
                  )}
                />
              }
-@@ -495,11 +869,7 @@ function SnoozeMenuButton(props: {
+@@ -495,11 +900,7 @@ function SnoozeMenuButton(props: {
          }
          label={onDismissWoke ? gt`Woke from snooze` : <T>Snooze thread</T>}
        >
@@ -3287,7 +6354,7 @@ index fbbb9c99..6e2cbcaa 100644
        </SharedTooltipTrigger>
        <MenuPopup side="bottom" align="end">
          {onDismissWoke ? (
-@@ -1073,6 +1443,8 @@ type SidebarThreadRowProps = {
+@@ -1073,6 +1474,8 @@ type SidebarThreadRowProps = {
    settlementSupported: boolean;
    snoozeSupported: boolean;
    pinningSupported: boolean;
@@ -3296,17 +6363,12 @@ index fbbb9c99..6e2cbcaa 100644
    multiplePullRequestsSupported: boolean;
    isPinned: boolean;
    sortable?: SortableThreadRowBag | undefined;
-@@ -1342,9 +1714,21 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1342,9 +1745,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
      : formatModelSlugName(thread.modelSelection.model);
  
    const projectIconFallbacks = props.projectIconFallbacks ?? [];
 +  const [peekFor, setPeekFor] = useState<string | null>(null);
-+  const quickReply =
-+    canOperateThread &&
-+    thread.hasPendingUserInput &&
-+    !thread.hasPendingApprovals &&
-+    !props.preview &&
-+    !thread.pendingBackgroundTasks.some((task) => task.needsUserAction);
++  const quickReply = canOperateThread && !props.preview && canQuickReply(thread);
 +  const peekKey = JSON.stringify([threadKey, quickReply]);
 +  const peekOpen = peekFor === peekKey;
 +  const setPeekOpen = (open: boolean) => setPeekFor(open ? peekKey : null);
@@ -3318,7 +6380,7 @@ index fbbb9c99..6e2cbcaa 100644
        projectDisplayName={props.project?.isScratch ? null : props.projectDisplayName}
        environmentLabel={props.environmentLabel}
        environmentMachine={props.environmentMachine}
-@@ -1359,6 +1743,44 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1359,6 +1769,44 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
      />
    );
  
@@ -3363,7 +6425,7 @@ index fbbb9c99..6e2cbcaa 100644
    const threadPrefetch = useThreadIntentPrefetch(threadRef);
    // A preview's sample thread does not exist on the server, so hovering it fetches nothing.
    const intentPrefetch = props.preview ? NO_INTENT_PREFETCH : threadPrefetch;
-@@ -1473,7 +1895,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1473,7 +1921,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
    // Closing here, not just masking, keeps the menu from reopening when the button returns.
    if (snoozeMenuOpenRaw && !showSnoozeButton) setSnoozeMenuOpen(false);
    const snoozeMenuOpen = snoozeMenuOpenRaw && showSnoozeButton;
@@ -3371,7 +6433,7 @@ index fbbb9c99..6e2cbcaa 100644
    const jumpHintLabel = snoozeMenuOpen ? null : props.jumpLabel;
    const handlePrClick = (event: ReactMouseEvent<HTMLElement>, targetUrl?: string) => {
      const url = targetUrl ?? pr?.url ?? currentLinkedPr?.url;
-@@ -1699,11 +2120,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1699,11 +2146,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
    ) : null;
    const showPin =
      props.isPinned && (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
@@ -3388,7 +6450,7 @@ index fbbb9c99..6e2cbcaa 100644
        <SharedTooltipTrigger
          render={
            <button
-@@ -1711,8 +2134,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1711,8 +2160,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
              aria-label={gt`Unpin thread`}
              onClick={handleUnpinClick}
              className={cn(
@@ -3402,7 +6464,7 @@ index fbbb9c99..6e2cbcaa 100644
                  "opacity-0 group-any-hover/sidebar-row:opacity-100 focus-visible:opacity-100 any-pointer-coarse:opacity-100",
              )}
            />
-@@ -1741,6 +2168,15 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -1741,6 +2194,15 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
      )
    ) : null;
  
@@ -3418,7 +6480,7 @@ index fbbb9c99..6e2cbcaa 100644
    const hostPressureIcon = (
      <SidebarThreadHostPressureIcon environmentId={thread.environmentId} threadId={thread.id} />
    );
-@@ -2072,6 +2508,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2072,6 +2534,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
              "flex items-center self-center justify-self-end tabular-nums text-secondary-label",
            )}
          >
@@ -3426,7 +6488,7 @@ index fbbb9c99..6e2cbcaa 100644
            {label}
          </span>
          {hasStatusSlotControls ? (
-@@ -2102,6 +2539,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2102,6 +2565,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                  <XIcon className="size-3.5" />
                </SharedTooltipTrigger>
              ) : null}
@@ -3434,7 +6496,7 @@ index fbbb9c99..6e2cbcaa 100644
              {showSnoozeButton ? (
                <SnoozeMenuButton
                  open={snoozeMenuOpen}
-@@ -2121,7 +2559,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2121,7 +2585,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                      aria-label={gt`Settle thread`}
                      onClick={handleSettleClick}
                      onPointerDown={handleActionPointerDown}
@@ -3443,7 +6505,7 @@ index fbbb9c99..6e2cbcaa 100644
                    />
                  }
                  label={
-@@ -2130,7 +2568,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2130,7 +2594,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                    </>
                  }
                >
@@ -3452,7 +6514,7 @@ index fbbb9c99..6e2cbcaa 100644
                  <T>Settle</T>
                </SharedTooltipTrigger>
              ) : null}
-@@ -2264,7 +2702,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2264,7 +2728,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
        >
          <ThreadHoverCardTrigger
            card={detailsTooltip}
@@ -3467,7 +6529,7 @@ index fbbb9c99..6e2cbcaa 100644
            render={
              <div
                ref={rowRef}
-@@ -2321,12 +2765,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2321,12 +2791,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                      <T>Regenerating title</T>
                    </span>
                  ) : null}
@@ -3482,7 +6544,7 @@ index fbbb9c99..6e2cbcaa 100644
                  {sortable?.isDragging
                    ? dragDestination
                    : renderStatusSlot(inboxTime, "h-[1.125rem]")}
-@@ -2416,7 +2861,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2416,7 +2887,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
      const hoverControlRenders =
        variantAction === "unsnooze"
          ? props.snoozeSupported
@@ -3491,7 +6553,7 @@ index fbbb9c99..6e2cbcaa 100644
      return (
        <li
          data-thread-item={threadKey}
-@@ -2462,7 +2907,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2462,7 +2933,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
          ) : null}
          <ThreadHoverCardTrigger
            card={detailsTooltip}
@@ -3506,7 +6568,7 @@ index fbbb9c99..6e2cbcaa 100644
            render={
              <div
                ref={rowRef}
-@@ -2530,7 +2981,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2530,7 +3007,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
              ) : multiline ? (
                titleLineItems
              ) : null}
@@ -3515,7 +6577,7 @@ index fbbb9c99..6e2cbcaa 100644
              {hostPressureIcon}
              {multiline || !shows("terminals") ? null : terminalStatusIcon}
              {multiline || !shows("issues") ? null : issueBadge}
-@@ -2539,12 +2990,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2539,12 +3016,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                  <T>Regenerating title</T>
                </span>
              ) : null}
@@ -3530,7 +6592,7 @@ index fbbb9c99..6e2cbcaa 100644
                    !outline && "min-w-8",
                    props.sweepAction !== null && "hidden",
                    jumpHintLabel && JUMP_HINT_SLOT_CLASS_NAME,
-@@ -2552,17 +3004,20 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2552,17 +3030,20 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                >
                  <span
                    className={cn(
@@ -3554,7 +6616,7 @@ index fbbb9c99..6e2cbcaa 100644
                    {pendingSync ? (
                      <span className="text-xs">
                        <PendingSyncLabel />
-@@ -2637,12 +3092,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2637,12 +3118,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                    <span
                      className={cn(
                        "pointer-events-none absolute inset-y-0 right-0 -mr-2 flex items-stretch self-stretch opacity-0 transition-opacity has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 group-any-hover/sidebar-row:pointer-events-auto group-any-hover/sidebar-row:opacity-100",
@@ -3570,7 +6632,7 @@ index fbbb9c99..6e2cbcaa 100644
                      {showSnoozeButton ? (
                        <SnoozeMenuButton
                          open={snoozeMenuOpen}
-@@ -2662,7 +3118,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2662,7 +3144,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                              aria-label={gt`Settle thread`}
                              onClick={handleSettleClick}
                              onPointerDown={handleActionPointerDown}
@@ -3579,7 +6641,7 @@ index fbbb9c99..6e2cbcaa 100644
                            />
                          }
                          label={
-@@ -2671,7 +3127,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2671,7 +3153,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                            </>
                          }
                        >
@@ -3588,7 +6650,7 @@ index fbbb9c99..6e2cbcaa 100644
                        </SharedTooltipTrigger>
                      ) : null}
                    </span>
-@@ -2704,7 +3160,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2704,7 +3186,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
      >
        <ThreadHoverCardTrigger
          card={detailsTooltip}
@@ -3603,7 +6665,7 @@ index fbbb9c99..6e2cbcaa 100644
          render={
            <div
              ref={rowRef}
-@@ -2755,10 +3217,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
+@@ -2755,10 +3243,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                {renderLine("top", topTokens.slice(0, leadingTopTokens))}
                {/* Left of the status slot, the pin would slide when hover swaps the
                    label for the wider row controls. */}
@@ -3696,6 +6758,608 @@ index bd033ce9..803618f3 100644
                      <div className="text-muted-foreground">{idleTooltip.detail}</div>
                    </div>
                  ) : (
+diff --git a/apps/web/src/components/sidebar/ThreadDesk.tsx b/apps/web/src/components/sidebar/ThreadDesk.tsx
+new file mode 100644
+index 00000000..84f8bfa6
+--- /dev/null
++++ b/apps/web/src/components/sidebar/ThreadDesk.tsx
+@@ -0,0 +1,494 @@
++import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
++import type { EnvironmentThreadShell as Thread } from "@t3tools/client-runtime/state/shell";
++import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
++import {
++  AuthOrchestrationOperateScope,
++  AuthOrchestrationReadScope,
++  type ScopedThreadRef,
++} from "@t3tools/contracts";
++import { useGT, T } from "gt-react";
++import { useThreadToolOpener, type ThreadTool as Mode } from "./threadToolCommands";
++import { useEffect, useState, lazy, Suspense } from "react";
++import {
++  Columns2Icon,
++  EllipsisIcon,
++  EyeIcon,
++  HistoryIcon,
++  LayersIcon,
++  ReplyIcon,
++  ScanIcon,
++  ArrowUpRightIcon,
++  ChevronLeftIcon,
++} from "~/classicIcons";
++import { useEnvironmentsWithScope } from "~/state/session";
++import { useUiStateStore } from "~/uiStateStore";
++import { readLastSidebarBreak } from "./unreadExpiry";
++import { useFormattingLocale } from "~/i18n/I18nProvider";
++import { useNowMinute } from "~/hooks/useNowMinute";
++import { useProjectLookups } from "../CommandPaletteLookups";
++import { resolveSidebarLift, resolveThreadLastVisitedAt } from "../Sidebar.logic";
++import { Button } from "../ui/button";
++import { Dialog, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
++import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
++import { SharedTooltipTrigger } from "../ui/shared-tooltip";
++import {
++  canQuickReply,
++  PeekQuestion,
++  RelativeTimeLabel,
++  resolveSidebarThreadStatus,
++  ThreadPeek,
++  TopStatusIcon,
++} from "./SidebarThreadRow";
++
++const DemoMode = lazy(() => import("../DemoMode").then((module) => ({ default: module.DemoMode })));
++const RunReview = lazy(() =>
++  import("../RunReview").then((module) => ({ default: module.RunReview })),
++);
++
++interface DeskProps {
++  threads: readonly Thread[];
++  onOpen: (ref: ScopedThreadRef) => void;
++}
++const refOf = (thread: Thread) => scopeThreadRef(thread.environmentId, thread.id);
++const keyOf = (thread: Thread) => scopedThreadKey(refOf(thread));
++const questionKey = (thread: Thread) =>
++  JSON.stringify([
++    keyOf(thread),
++    thread.source?.pendingRuntimeRequest?.id ?? thread.pendingUserInputAt,
++  ]);
++const canQueue = (thread: Thread) =>
++  thread.hasPendingUserInput && canQuickReply(thread) && thread.archivedAt == null;
++const isAwake = (thread: Thread, now: string) => !thread.snoozedUntil || thread.snoozedUntil <= now;
++
++export function ThreadDesk({ threads, onOpen, paused }: DeskProps & { paused?: boolean }) {
++  const gt = useGT();
++  const [mode, setMode] = useState<Mode | null>(null);
++  const [first, setFirst] = useState<string | null>(null);
++  const open = (next: Mode, key: string | null = null) => {
++    setFirst(key);
++    setMode(next);
++  };
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- only offer commands while their host is mounted
++  useEffect(() => {
++    const show = (next: Mode) => {
++      setFirst(null);
++      setMode(next);
++    };
++    useThreadToolOpener.setState({ open: show });
++    return () => {
++      if (useThreadToolOpener.getState().open === show)
++        useThreadToolOpener.setState({ open: null });
++    };
++  }, []);
++  const hasQuestions = threads.some(canQueue);
++  const seen = new Set<string>();
++  const sameCheckout = threads.some((thread) => {
++    if (!thread.runtime?.activeRunId || thread.archivedAt) return false;
++    const id = JSON.stringify([thread.environmentId, thread.projectId, thread.worktreePath]);
++    if (seen.has(id)) return true;
++    seen.add(id);
++    return false;
++  });
++  const title =
++    mode === "queue"
++      ? gt`Reply queue`
++      : mode === "compare"
++        ? gt`Compare runs`
++        : mode === "shared"
++          ? gt`Shared edits`
++          : mode === "demo"
++            ? gt`Demo mode`
++            : gt`While you were away`;
++  return (
++    <>
++      <div className="mb-1 flex min-w-0 items-center gap-1" data-thread-tools="">
++        <Button
++          variant="ghost-muted"
++          size="sm"
++          className="min-w-0 flex-1 justify-start"
++          aria-label={gt`Catch up`}
++          onClick={() => open("catch")}
++        >
++          <HistoryIcon aria-hidden />
++          <span className="truncate">
++            <T>Catch up</T>
++          </span>
++          {paused && (
++            <span role="status" className="ms-auto truncate text-xs text-muted-foreground">
++              <T>Order paused</T>
++            </span>
++          )}
++        </Button>
++        <SharedTooltipTrigger
++          label={gt`Reply queue`}
++          render={
++            <Button
++              aria-label={gt`Reply queue`}
++              size="icon-sm"
++              variant="ghost-muted"
++              onClick={() => open("queue")}
++            />
++          }
++        >
++          <ReplyIcon aria-hidden className={hasQuestions ? "text-warning-foreground" : undefined} />
++        </SharedTooltipTrigger>
++        <Menu>
++          <MenuTrigger
++            render={<Button aria-label={gt`Thread tools`} size="icon-sm" variant="ghost-muted" />}
++          >
++            {sameCheckout ? (
++              <LayersIcon aria-hidden className="text-warning-foreground" />
++            ) : (
++              <EllipsisIcon aria-hidden />
++            )}
++          </MenuTrigger>
++          <MenuPopup side="bottom" align="end">
++            <MenuItem onClick={() => open("compare")}>
++              <Columns2Icon />
++              <T>Compare runs</T>
++            </MenuItem>
++            <MenuItem onClick={() => open("shared")}>
++              <LayersIcon />
++              <span>
++                <T>Shared edits</T>
++                {sameCheckout && (
++                  <span className="block text-xs text-warning-foreground">
++                    <T>Multiple runs in one checkout</T>
++                  </span>
++                )}
++              </span>
++            </MenuItem>
++            <MenuItem onClick={() => open("demo")}>
++              <ScanIcon />
++              <T>Demo mode</T>
++            </MenuItem>
++          </MenuPopup>
++        </Menu>
++      </div>
++      <Dialog
++        open={mode !== null}
++        onOpenChange={(value) => {
++          if (!value) setMode(null);
++        }}
++      >
++        <DialogPopup
++          className={mode === "queue" ? "max-w-xl" : mode === "catch" ? "max-w-2xl" : "max-w-4xl"}
++        >
++          <DialogHeader>
++            <div className="flex items-center gap-2 pe-10">
++              {mode === "queue" && first !== null && (
++                <Button
++                  size="icon-xs"
++                  variant="ghost"
++                  aria-label={gt`Back to catch up`}
++                  onClick={() => open("catch")}
++                >
++                  <ChevronLeftIcon />
++                </Button>
++              )}
++              <DialogTitle>{title}</DialogTitle>
++            </div>
++          </DialogHeader>
++          <div className="min-h-0 max-h-[70vh] overflow-y-auto overscroll-contain px-4 pb-4">
++            <Suspense
++              fallback={
++                <div role="status" className="p-4 text-sm text-muted-foreground">
++                  <T>Loading…</T>
++                </div>
++              }
++            >
++              {mode && (
++                <DeskContent
++                  mode={mode}
++                  threads={threads}
++                  first={first}
++                  onQueue={(key) => open("queue", key)}
++                  onOpen={(ref) => {
++                    setMode(null);
++                    onOpen(ref);
++                  }}
++                />
++              )}
++            </Suspense>
++          </div>
++        </DialogPopup>
++      </Dialog>
++    </>
++  );
++}
++
++// Only the open surface consults activity, membership, and environment permissions.
++function DeskContent({
++  threads,
++  onOpen,
++  onQueue,
++  mode,
++  first,
++}: DeskProps & { mode: Mode; first: string | null; onQueue: (key: string) => void }) {
++  const envs = Array.from(new Set(threads.map((t) => t.environmentId)), (environmentId) => ({
++    environmentId,
++  }));
++  const read = useEnvironmentsWithScope(envs, AuthOrchestrationReadScope);
++  const write = useEnvironmentsWithScope(envs, AuthOrchestrationOperateScope);
++  const visible = threads.filter((t) => t.archivedAt == null && read.has(t.environmentId));
++  const now = useNowMinute() + ":00.000Z";
++  if (mode === "queue")
++    return (
++      <ReplyQueue
++        threads={visible.filter(
++          (t) => canQueue(t) && write.has(t.environmentId) && isAwake(t, now),
++        )}
++        first={first}
++        onOpen={onOpen}
++      />
++    );
++  if (mode === "demo") return <DemoMode />;
++  if (mode === "shared" || mode === "compare")
++    return <RunReview mode={mode} threads={visible} onOpen={onOpen} />;
++  return (
++    <CatchUp
++      threads={visible}
++      now={now}
++      onOpen={onOpen}
++      onQueue={onQueue}
++      canReply={(t) => write.has(t.environmentId) && canQueue(t)}
++    />
++  );
++}
++
++function ReplyQueue({ threads, first, onOpen }: DeskProps & { first: string | null }) {
++  const { projectByKey } = useProjectLookups();
++  const [sent, setSent] = useState<ReadonlySet<string>>(() => new Set());
++  const [skipped, setSkipped] = useState<ReadonlySet<string>>(() => new Set());
++  const [preferred, setPreferred] = useState(first);
++  const unanswered = threads.filter((t) => !sent.has(questionKey(t)));
++  const waiting = unanswered.filter((t) => !skipped.has(questionKey(t)));
++  // Keep the visible answer tied to this thread if newer requests arrive above it.
++  const current = waiting.find((t) => keyOf(t) === preferred) ?? waiting[0];
++  const currentKey = current ? keyOf(current) : null;
++  if (preferred !== currentKey) setPreferred(currentKey);
++  if (!current)
++    return (
++      <div className="space-y-3 py-6 text-center">
++        <div className="font-medium" role="status">
++          {unanswered.length ? <T>Questions set aside</T> : <T>You’re caught up</T>}
++        </div>
++        {unanswered.length ? (
++          <Button variant="outline" size="sm" onClick={() => setSkipped(new Set())}>
++            <T>Review skipped questions</T>
++          </Button>
++        ) : (
++          <p className="text-sm text-muted-foreground">
++            <T>No open questions. Approvals and private requests stay in their threads.</T>
++          </p>
++        )}
++      </div>
++    );
++  const id = questionKey(current);
++  return (
++    <div className="space-y-3">
++      <div className="flex items-center justify-between gap-3 text-sm text-muted-foreground">
++        <span className="truncate">
++          {projectByKey.get(current.environmentId + ":" + current.projectId)?.title ??
++            current.title}
++        </span>
++        <span className="shrink-0 tabular-nums">
++          {sent.size + 1} / {sent.size + waiting.length}
++        </span>
++      </div>
++      <div key={id} className="rounded-xl border border-border/80 bg-background/60 p-4">
++        <PeekQuestion thread={current} onSent={() => setSent((prev) => new Set(prev).add(id))} />
++      </div>
++      <div className="flex items-center justify-between">
++        <Button variant="ghost-muted" size="sm" onClick={() => onOpen(refOf(current))}>
++          <ArrowUpRightIcon />
++          <T>Open thread</T>
++        </Button>
++        <Button
++          variant="outline"
++          size="sm"
++          onClick={() => setSkipped((prev) => new Set(prev).add(id))}
++        >
++          <T>Skip</T>
++        </Button>
++      </div>
++    </div>
++  );
++}
++
++type Bucket = "needs" | "ready" | "running";
++function CatchUp({
++  threads,
++  now,
++  canReply,
++  onQueue,
++  onOpen,
++}: DeskProps & { now: string; canReply: (t: Thread) => boolean; onQueue: (key: string) => void }) {
++  const gt = useGT();
++  const visits = useUiStateStore((state) => state.threadLastVisitedAtById);
++  const { projectByKey } = useProjectLookups();
++  const [filter, setFilter] = useState<Bucket | "all">("all");
++  const [peek, setPeek] = useState<string | null>(null);
++  const [limit, setLimit] = useState(24);
++  const [since] = useState(readLastSidebarBreak);
++  const [recentOnly, setRecentOnly] = useState(false);
++  const locale = useFormattingLocale();
++  const sections = { needs: gt`Needs you`, ready: gt`Ready to review`, running: gt`In progress` };
++  // Use each thread’s own visit, even when its result no longer rises above the pins.
++  const rows = threads
++    .flatMap((thread) => {
++      if (!isAwake(thread, now)) return [];
++      const key = keyOf(thread);
++      const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, visits[key]);
++      const lift = resolveSidebarLift(thread, { lastVisitedAt, now });
++      const { status, topStatus } = resolveSidebarThreadStatus(thread, lastVisitedAt, null, gt);
++      const active = status === "working" || status === "preparing" || status === "waiting";
++      if (!lift && !active) return [];
++      if (thread.settledOverride === "settled" && !active && lift?.lift !== "needs") return [];
++      if (recentOnly && since !== null && (lift?.at ?? Date.parse(thread.updatedAt)) < since)
++        return [];
++      const bucket: Bucket = lift?.lift === "needs" ? "needs" : active ? "running" : "ready";
++      const project = projectByKey.get(thread.environmentId + ":" + thread.projectId);
++      const time = resolveThreadActivityTimestamp(thread);
++      return [
++        {
++          thread,
++          key,
++          bucket,
++          project,
++          time,
++          topStatus,
++          at: lift?.at ?? Date.parse(time ?? thread.updatedAt),
++        },
++      ];
++    })
++    .sort((a, b) => b.at - a.at);
++  const buckets = ["needs", "ready", "running"] as const;
++  const groups = buckets.map((bucket) => ({
++    bucket,
++    items: rows.filter((row) => row.bucket === bucket),
++  }));
++  const visible = groups
++    .filter((g) => filter === "all" || g.bucket === filter)
++    .flatMap((g) => g.items);
++  return (
++    <div className="space-y-4">
++      <div className="text-sm text-muted-foreground">
++        <T>Unread results, requests and active runs. Peeking keeps messages unread.</T>
++      </div>
++      <div className="flex flex-wrap gap-1">
++        {since !== null && (
++          <Button
++            variant={recentOnly ? "secondary" : "ghost-muted"}
++            size="sm"
++            aria-pressed={recentOnly}
++            onClick={() => {
++              setRecentOnly(!recentOnly);
++              setPeek(null);
++              setLimit(24);
++            }}
++          >
++            <HistoryIcon />
++            <T>Since last break</T> ·{" "}
++            {new Date(since).toLocaleString(locale, {
++              month: "short",
++              day: "numeric",
++              hour: "numeric",
++              minute: "2-digit",
++            })}
++          </Button>
++        )}
++        {(["all", ...buckets] as const).map((id, index) => (
++          <Button
++            key={id}
++            size="sm"
++            variant={filter === id ? "secondary" : "ghost-muted"}
++            aria-pressed={filter === id}
++            onClick={() => {
++              setFilter(id);
++              setLimit(24);
++              setPeek(null);
++            }}
++          >
++            {id === "all" ? gt`All` : sections[id]}
++            <span className="text-xs tabular-nums text-muted-foreground">
++              {id === "all" ? rows.length : groups[index - 1]?.items.length}
++            </span>
++          </Button>
++        ))}
++      </div>
++      {visible.length === 0 && (
++        <div className="py-6 text-center text-sm text-muted-foreground">
++          <T>No updates here</T>
++        </div>
++      )}
++      {visible.slice(0, limit).map(({ key, thread, bucket, time, project, topStatus }, index) => {
++        const expanded = peek === key;
++        return (
++          <div key={key}>
++            {visible[index - 1]?.bucket !== bucket && (
++              <h3 className="mb-2 text-xs font-medium text-muted-foreground">{sections[bucket]}</h3>
++            )}
++            <div className="rounded-xl border border-border/80 bg-background/50 p-3">
++              <div className="flex min-w-0 items-center gap-3">
++                {topStatus ? (
++                  <TopStatusIcon
++                    icon={topStatus.icon}
++                    className={"size-4 " + topStatus.className}
++                  />
++                ) : (
++                  <HistoryIcon className="size-4" />
++                )}
++                <button
++                  type="button"
++                  onClick={() => onOpen(refOf(thread))}
++                  className="min-w-0 flex-1 cursor-pointer rounded-md text-start outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
++                >
++                  <span className="block truncate text-sm font-medium" dir="auto">
++                    {thread.title}
++                  </span>
++                  <span className="mt-0.5 block truncate text-xs text-muted-foreground">
++                    {[project?.title, thread.group?.name, topStatus?.label]
++                      .filter(Boolean)
++                      .join(" · ")}{" "}
++                    · <RelativeTimeLabel timestamp={time} />
++                  </span>
++                </button>
++                {canReply(thread) ? (
++                  <Button variant="outline" size="sm" onClick={() => onQueue(key)}>
++                    <ReplyIcon />
++                    <T>Reply</T>
++                  </Button>
++                ) : (
++                  <Button
++                    size="sm"
++                    variant="outline"
++                    aria-expanded={expanded}
++                    onClick={() => setPeek(expanded ? null : key)}
++                  >
++                    <EyeIcon />
++                    {expanded ? gt`Hide` : gt`Peek`}
++                  </Button>
++                )}
++              </div>
++              {expanded && (
++                <div className="mt-3 border-t border-border/60 pt-3">
++                  <ThreadPeek thread={thread} onReply={undefined} />
++                  <Button size="sm" className="mt-3" onClick={() => onOpen(refOf(thread))}>
++                    <T>Open thread</T>
++                    <ArrowUpRightIcon />
++                  </Button>
++                </div>
++              )}
++            </div>
++          </div>
++        );
++      })}
++      {visible.length > limit && (
++        <Button variant="outline" size="sm" onClick={() => setLimit(limit + 24)}>
++          <T>Show more</T>
++        </Button>
++      )}
++    </div>
++  );
++}
+diff --git a/apps/web/src/components/sidebar/threadToolCommands.ts b/apps/web/src/components/sidebar/threadToolCommands.ts
+new file mode 100644
+index 00000000..027f166c
+--- /dev/null
++++ b/apps/web/src/components/sidebar/threadToolCommands.ts
+@@ -0,0 +1,6 @@
++import { create } from "zustand";
++
++export type ThreadTool = "catch" | "queue" | "compare" | "shared" | "demo";
++export const useThreadToolOpener = create<{ open: ((tool: ThreadTool) => void) | null }>(() => ({
++  open: null,
++}));
+diff --git a/apps/web/src/components/sidebar/unreadExpiry.ts b/apps/web/src/components/sidebar/unreadExpiry.ts
+index 309fe936..3e7384d3 100644
+--- a/apps/web/src/components/sidebar/unreadExpiry.ts
++++ b/apps/web/src/components/sidebar/unreadExpiry.ts
+@@ -45,6 +45,11 @@ function writeStored(next: UnreadExpiryState) {
+ }
+ 
+ let state: UnreadExpiryState | null = null;
++// A return filter shares the existing activity clock. No polling or extra storage.
++let lastBreak: number | null = null;
++export function readLastSidebarBreak() {
++  return lastBreak;
++}
+ const listeners = new Set<() => void>();
+ 
+ function current(): UnreadExpiryState {
+@@ -57,6 +62,8 @@ export function noteUnreadExpiryActivity(now = Date.now()) {
+   // Another window may have written since this one last looked.
+   const stored = readStored();
+   const previous = stored ?? current();
++  if (now - previous.lastActiveAt >= 10 * ACTIVITY_WRITE_INTERVAL_MS)
++    lastBreak = previous.lastActiveAt;
+   if (now - previous.lastActiveAt >= UNREAD_EXPIRY_GAP_MS) {
+     state = { lastActiveAt: now, expiredBefore: now };
+     writeStored(state);
+diff --git a/apps/web/src/components/sidebar/useSteadyRows.ts b/apps/web/src/components/sidebar/useSteadyRows.ts
+new file mode 100644
+index 00000000..0514365b
+--- /dev/null
++++ b/apps/web/src/components/sidebar/useSteadyRows.ts
+@@ -0,0 +1,59 @@
++import { useState, type HTMLAttributes } from "react";
++
++interface Arrangement {
++  readonly orderedThreadKeys: readonly string[];
++  readonly sectionByThreadKey: ReadonlyMap<string, string>;
++}
++
++// Hold the arrangement, never the live row components. Their individual shell
++// subscriptions still update statuses and actions while another run finishes.
++export function useSteadyRows<A extends Arrangement>(fresh: A, scope: string, enabled: boolean) {
++  const [hold, setHold] = useState<{ order: A; scope: string } | null>(null);
++  const release = () => setHold(null);
++  const start = () => {
++    if (enabled) setHold((previous) => previous ?? { order: fresh, scope });
++  };
++  const handlers: HTMLAttributes<HTMLUListElement> = {
++    onPointerEnter: (event) => {
++      if (event.pointerType === "mouse" && event.buttons === 0) start();
++    },
++    onPointerLeave: (event) => {
++      if (!event.currentTarget.querySelector(":focus-visible")) release();
++    },
++    onFocusCapture: (event) => {
++      if (event.target.matches(":focus-visible")) start();
++    },
++    onBlurCapture: (event) => {
++      if (!(
++        event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)
++      ))
++        release();
++    },
++    // The intended target has received its click. Direct actions such as pinning,
++    // settling, collapsing a group and navigating should always take effect now.
++    onClickCapture: release,
++    onContextMenuCapture: release,
++    onKeyDownCapture: (event) => {
++      if (["Escape", "Enter", " "].includes(event.key)) release();
++    },
++  };
++  if (!hold) return { order: fresh, paused: false, handlers };
++  const old = hold.order;
++  // Never keep a removed, archived or filtered-out thread in the visible list.
++  if (
++    !enabled ||
++    hold.scope !== scope ||
++    old.orderedThreadKeys.some((k) => !fresh.sectionByThreadKey.has(k))
++  ) {
++    setHold(null);
++    return { order: fresh, paused: false, handlers };
++  }
++  const changed =
++    old.orderedThreadKeys.length !== fresh.orderedThreadKeys.length ||
++    old.orderedThreadKeys.some(
++      (key, index) =>
++        key !== fresh.orderedThreadKeys[index] ||
++        old.sectionByThreadKey.get(key) !== fresh.sectionByThreadKey.get(key),
++    );
++  return { order: changed ? old : fresh, paused: changed, handlers };
++}
 diff --git a/apps/web/src/components/ui/tooltip.tsx b/apps/web/src/components/ui/tooltip.tsx
 index 33daf09b..d9b1cb29 100644
 --- a/apps/web/src/components/ui/tooltip.tsx
@@ -3726,6 +7390,65 @@ index 33daf09b..d9b1cb29 100644
              variant === "code" && "max-w-120",
              variant === "path" &&
                "max-w-[min(30rem,var(--available-width))] data-open:pointer-events-auto",
+diff --git a/apps/web/src/composerDraftStore.ts b/apps/web/src/composerDraftStore.ts
+index 37c90ab5..0c4ebc40 100644
+--- a/apps/web/src/composerDraftStore.ts
++++ b/apps/web/src/composerDraftStore.ts
+@@ -772,6 +772,12 @@ interface ComposerDraftStoreState {
+     files: ComposerFileAttachment[],
+     options?: { allowDuplicates?: boolean; appendReference?: boolean },
+   ) => { addedIds: string[]; committedIds: string[] };
++  /** Replace only the selected local attachment. A new id prevents stale uploads from claiming the replacement. */
++  replaceLocalFile: (
++    threadRef: ComposerThreadTarget,
++    previous: ComposerFileAttachment,
++    replacement: ComposerFileAttachment,
++  ) => boolean;
+   removeFile: (threadRef: ComposerThreadTarget, fileId: string) => void;
+   /** Drops attachments another draft now holds: previews stay live, text and contexts stay put. */
+   removeMovedAttachments: (threadRef: ComposerThreadTarget, ids: ReadonlySet<string>) => void;
+@@ -4029,6 +4035,41 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
+           });
+           return { addedIds: acceptedIds, committedIds };
+         },
++        replaceLocalFile: (threadRef, previous, replacement) => {
++          const threadKey = resolveComposerDraftKey(get(), threadRef);
++          if (
++            !threadKey ||
++            !previous.file ||
++            !replacement.file ||
++            replacement.uploadedAttachmentId !== undefined
++          )
++            return false;
++          const current = get().draftsByThreadKey[threadKey];
++          if (
++            !current?.files.some(
++              (file) => file.id === previous.id && file.file === previous.file,
++            ) ||
++            current.files.some((file) => file.id === replacement.id)
++          )
++            return false;
++          const oldRef = fileContextReference(previous);
++          const prompt = replaceComposerContextReferences(current.prompt, (ref) =>
++            ref.contextId === oldRef.contextId
++              ? formatInlineContextReference(fileContextReference(replacement))
++              : ref.source,
++          );
++          set((state) => ({
++            draftsByThreadKey: {
++              ...state.draftsByThreadKey,
++              [threadKey]: {
++                ...current,
++                prompt,
++                files: current.files.map((file) => (file.id === previous.id ? replacement : file)),
++              },
++            },
++          }));
++          return true;
++        },
+         removeFile: (threadRef, fileId) => {
+           const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
+           if (threadKey.length === 0) {
 diff --git a/apps/web/src/routes/_chat.settings.tsx b/apps/web/src/routes/_chat.settings.tsx
 index d8e575a6..72d26ca5 100644
 --- a/apps/web/src/routes/_chat.settings.tsx
